@@ -19,6 +19,8 @@ import {
   type InterviewSlots,
   type JobLinkSources,
   type JobPostings,
+  type CandidateOfferSends,
+  type OfferDocuments,
   type OfferLetters,
   type OutgoingDocuments,
   type PreInterviewForms,
@@ -46,7 +48,7 @@ import { jobRequirements, liveApplicationSchema, normaliseRequirements, syncJobF
 import { syncStaffAvailabilityFromApplication } from "../lib/availability-sync";
 import {
   ALLOW_PAST_INTERVIEW_SLOTS, complianceApplication, emailCandidate, emailCandidatesSlotsOpen, emailSlotsOpenIfAny, inviteToInterviewStage,
-  isOpenStage, pushStage, screenApplication, screenInBackground, slotAudience, supersedeOlderApplications,
+  isOpenStage, pushStage, screenApplication, screenInBackground, slotAudience, slotStartsInFuture, supersedeOlderApplications,
 } from "../lib/recruitment";
 import {
   MIN_OFFERED_SLOTS, batchOverlaps, panelConflicts, slotCapacity, slotUiState, SLOT_STATE_LABEL,
@@ -81,6 +83,17 @@ import {
   sendOfferLetterManual,
 } from "../lib/offer-automation";
 import { sendEmploymentContract } from "../lib/employment-contract";
+import {
+  MAX_OFFER_DOC_BYTES,
+  activeDocsForJob,
+  canSendOfferLetter,
+  contractReadiness,
+  listOfferDocuments,
+  sendLibraryDocument,
+  setDocumentRoles,
+  sniffOfferUpload,
+  withdrawLibrarySend,
+} from "../lib/offer-documents";
 import crypto from "crypto";
 
 const RECRUITMENT_ROLES: StaffRole[] = ["super_admin", "admin", "team_leader", "interview_panel"];
@@ -653,6 +666,8 @@ export const hrRouter = createRouter({
         });
       const refs = await db.from("references").eq("applicationId", app.id).many<References>();
       const offer = await db.from("offerLetters").eq("applicationId", app.id).order("id", "desc").first<OfferLetters>() ?? null;
+      const librarySends = await db.from("candidateOfferSends").eq("applicationId", app.id).order("id", "desc").many<CandidateOfferSends>();
+      const contractGate = await contractReadiness(app);
       const enrolments = await db.from("trainingEnrolments").eq("personType", "candidate").eq("personId", app.candidateId).many<TrainingEnrolments>();
       const courses = await db.from("trainingCourses").many<TrainingCourses>();
       const trainSessions = await db.from("trainingSessions").many<TrainingSessions>();
@@ -668,7 +683,9 @@ export const hrRouter = createRouter({
       return {
         application: app, candidate, job, form, booking, slot, offeredSlots, proposedSlots,
         scorecards, allScorecardsCount: allScorecards.length,
-        myScorecard, docs, references: refs, offer, panel, cvVersions: cvs, formSchema,
+        myScorecard, docs, references: refs, offer, librarySends, contractGate,
+        canSendOfferLetter: canSendOfferLetter(app.stage),
+        panel, cvVersions: cvs, formSchema,
         enrolments: enrolments.map((e) => {
           const course = courses.find((c) => Number(c.id) === Number(e.courseId)) ?? null;
           const session = e.sessionId
@@ -820,14 +837,15 @@ export const hrRouter2 = createRouter({
     return slots.map((sl) => {
       const bookedCount = bookings.filter((b) => Number(b.slotId) === Number(sl.id)).length;
       const capacity = slotCapacity(sl);
-      const past = new Date(sl.startsAt).getTime() <= Date.now();
+      const past = !slotStartsInFuture(sl.startsAt);
       const state = past ? "booked" as const : slotUiState({ slotId: Number(sl.id), capacity, bookedCount, myBookedSlotId: null });
       return {
         ...sl,
         bookedCount,
         capacity,
+        past,
         state: past ? "closed" as const : state,
-        stateLabel: past ? "Closed" : SLOT_STATE_LABEL[state],
+        stateLabel: past ? "Past" : SLOT_STATE_LABEL[state],
         panel: staff.filter((s2) => ((sl.panelMemberIds as number[]) ?? []).includes(Number(s2.id))).map((p) => p.fullName),
       };
     });
@@ -979,6 +997,9 @@ export const hrRouter2 = createRouter({
         const endsAt = new Date(s.endsAt);
         if (Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt) {
           throw new TRPCError({ code: "BAD_REQUEST", message: `Slot ${i + 1}: the interview must end after it starts.` });
+        }
+        if (!slotStartsInFuture(startsAt)) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: `Slot ${i + 1}: choose a start time in the future.` });
         }
         return { startsAt, endsAt };
       });
@@ -1185,6 +1206,189 @@ export const hrRouter2 = createRouter({
       }
       await audit(sc.staff.fullName, "employment_contract_sent", "applications", input.applicationId);
       return { ok: true };
+    }),
+
+  // ── Offer Documents library ──
+  offerDocuments: authedQuery
+    .input(z.object({
+      q: z.string().optional(),
+      docType: z.enum(["offer_letter", "employment_contract"]).optional(),
+      jobPostingId: z.number().optional(),
+      status: z.enum(["active", "inactive", "archived"]).optional(),
+    }).optional())
+    .query(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      return listOfferDocuments(input ?? {});
+    }),
+
+  offerDocumentUploadUrl: authedQuery
+    .input(z.object({ fileName: z.string().min(1).max(255) }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      if (!/\.(pdf|docx?)$/i.test(input.fileName)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Upload a PDF or Word document (.pdf, .docx)." });
+      }
+      return documentUploadTarget("offer-library", input.fileName);
+    }),
+
+  createOfferDocument: authedQuery
+    .input(z.object({
+      name: z.string().trim().min(2).max(200),
+      docType: z.enum(["offer_letter", "employment_contract"]),
+      fileKey: z.string().min(1),
+      fileName: z.string().min(1).max(255),
+      notes: z.string().trim().max(2000).optional(),
+      allRoles: z.boolean().default(false),
+      jobPostingIds: z.array(z.number()).default([]),
+      status: z.enum(["active", "inactive"]).default("active"),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      if (!input.allRoles && input.jobPostingIds.length === 0) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Link at least one role, or mark as All roles." });
+      }
+      const inspected = await inspectDocument(input.fileKey);
+      if (!inspected) throw new TRPCError({ code: "BAD_REQUEST", message: "Upload the file before saving." });
+      if (inspected.size > MAX_OFFER_DOC_BYTES) {
+        await removeDocument(input.fileKey).catch(() => {});
+        throw new TRPCError({ code: "BAD_REQUEST", message: "File must be 15 MB or smaller." });
+      }
+      const mime = sniffOfferUpload(inspected.head, input.fileName);
+      if (!mime) {
+        await removeDocument(input.fileKey).catch(() => {});
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Only PDF and Word (.pdf, .docx) files are accepted." });
+      }
+      const [row] = await db.from("offerDocuments").insert<OfferDocuments>({
+        name: input.name,
+        docType: input.docType,
+        fileKey: input.fileKey,
+        fileName: input.fileName,
+        contentType: mime,
+        fileSize: inspected.size,
+        notes: input.notes || null,
+        allRoles: input.allRoles,
+        status: input.status,
+        createdBy: sc.staff.fullName,
+      });
+      await setDocumentRoles(Number(row.id), input.jobPostingIds, input.allRoles);
+      await audit(sc.staff.fullName, "offer_document_uploaded", "offer_documents", row.id, { name: input.name, docType: input.docType });
+      return { id: Number(row.id) };
+    }),
+
+  updateOfferDocument: authedQuery
+    .input(z.object({
+      id: z.number(),
+      name: z.string().trim().min(2).max(200).optional(),
+      notes: z.string().trim().max(2000).nullable().optional(),
+      allRoles: z.boolean().optional(),
+      jobPostingIds: z.array(z.number()).optional(),
+      status: z.enum(["active", "inactive", "archived"]).optional(),
+      fileKey: z.string().optional(),
+      fileName: z.string().optional(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      const existing = await db.from("offerDocuments").eq("id", input.id).first<OfferDocuments>();
+      if (!existing) throw new TRPCError({ code: "NOT_FOUND" });
+      const patch: Record<string, unknown> = { updatedAt: new Date() };
+      if (input.name != null) patch.name = input.name;
+      if (input.notes !== undefined) patch.notes = input.notes;
+      if (input.status != null) patch.status = input.status;
+      if (input.allRoles != null) patch.allRoles = input.allRoles;
+      if (input.fileKey && input.fileName) {
+        const inspected = await inspectDocument(input.fileKey);
+        if (!inspected) throw new TRPCError({ code: "BAD_REQUEST", message: "Upload the replacement file first." });
+        if (inspected.size > MAX_OFFER_DOC_BYTES) {
+          await removeDocument(input.fileKey).catch(() => {});
+          throw new TRPCError({ code: "BAD_REQUEST", message: "File must be 15 MB or smaller." });
+        }
+        const mime = sniffOfferUpload(inspected.head, input.fileName);
+        if (!mime) {
+          await removeDocument(input.fileKey).catch(() => {});
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Only PDF and Word (.pdf, .docx) files are accepted." });
+        }
+        patch.fileKey = input.fileKey;
+        patch.fileName = input.fileName;
+        patch.contentType = mime;
+        patch.fileSize = inspected.size;
+      }
+      await db.from("offerDocuments").eq("id", input.id).update(patch);
+      if (input.allRoles != null || input.jobPostingIds) {
+        await setDocumentRoles(
+          input.id,
+          input.jobPostingIds ?? [],
+          input.allRoles ?? existing.allRoles,
+        );
+      }
+      await audit(sc.staff.fullName, "offer_document_updated", "offer_documents", input.id);
+      return { ok: true };
+    }),
+
+  offerDocumentUrl: authedQuery
+    .input(z.object({ id: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      const doc = await db.from("offerDocuments").eq("id", input.id).first<OfferDocuments>();
+      if (!doc?.fileKey) throw new TRPCError({ code: "NOT_FOUND" });
+      return { url: await documentDownloadUrl(doc.fileKey), fileName: doc.fileName, contentType: doc.contentType };
+    }),
+
+  libraryDocsForSend: authedQuery
+    .input(z.object({
+      applicationId: z.number(),
+      docType: z.enum(["offer_letter", "employment_contract"]),
+    }))
+    .query(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      const app = await db.from("applications").eq("id", input.applicationId).first<Applications>();
+      if (!app) throw new TRPCError({ code: "NOT_FOUND" });
+      return activeDocsForJob(input.docType, Number(app.jobPostingId));
+    }),
+
+  sendLibraryDocument: authedQuery
+    .input(z.object({
+      applicationId: z.number(),
+      documentId: z.number(),
+      message: z.string().trim().max(1000).optional(),
+      forceResend: z.boolean().default(false),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      const result = await sendLibraryDocument({
+        applicationId: input.applicationId,
+        documentId: input.documentId,
+        message: input.message,
+        actor: sc.staff.fullName,
+        baseUrl: appUrl(ctx.req),
+        forceResend: input.forceResend,
+      });
+      return { ok: true, sendId: result.sendId };
+    }),
+
+  withdrawLibrarySend: authedQuery
+    .input(z.object({ sendId: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      await withdrawLibrarySend({ sendId: input.sendId, actor: sc.staff.fullName });
+      return { ok: true };
+    }),
+
+  librarySendUrl: authedQuery
+    .input(z.object({ sendId: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, ...RECRUITMENT_ROLES);
+      const send = await db.from("candidateOfferSends").eq("id", input.sendId).first<CandidateOfferSends>();
+      if (!send) throw new TRPCError({ code: "NOT_FOUND" });
+      return { url: await documentDownloadUrl(send.snapshotFileKey), fileName: send.snapshotFileName };
     }),
 
   verifyDocument: authedQuery

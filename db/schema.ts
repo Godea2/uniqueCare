@@ -523,6 +523,58 @@ export interface OfferLetters {
   archivedAt?: string | null;
 }
 
+export type OfferDocumentType = "offer_letter" | "employment_contract";
+export type OfferDocumentStatus = "active" | "inactive" | "archived";
+export type CandidateOfferSendStatus = "sent" | "viewed" | "accepted" | "declined" | "withdrawn";
+
+/** Admin-uploaded offer letter / employment contract templates (exact files). */
+export interface OfferDocuments {
+  id: number;
+  name: string;
+  docType: OfferDocumentType;
+  fileKey: string;
+  fileName: string;
+  contentType: string;
+  fileSize: number | null;
+  notes: string | null;
+  allRoles: boolean;
+  status: OfferDocumentStatus;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OfferDocumentRoles {
+  id: number;
+  documentId: number;
+  jobPostingId: number;
+}
+
+/** Snapshot of a library document sent to a specific candidate. */
+export interface CandidateOfferSends {
+  id: number;
+  candidateId: number;
+  applicationId: number;
+  documentId: number | null;
+  docType: OfferDocumentType;
+  documentName: string;
+  snapshotFileKey: string;
+  snapshotFileName: string;
+  snapshotContentType: string;
+  message: string | null;
+  status: CandidateOfferSendStatus;
+  sentBy: string | null;
+  sentAt: string;
+  viewedAt: string | null;
+  respondedAt: string | null;
+  response: string | null;
+  declineReason: string | null;
+  signedName: string | null;
+  signatureIp: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Organisations {
   id: number;
   name: string;

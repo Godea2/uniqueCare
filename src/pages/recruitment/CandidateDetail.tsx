@@ -20,6 +20,7 @@ import {
   type FormAnswers, type FormField, type FormSchemaDoc,
 } from "@contracts/form-schema";
 import { AvailabilityGridView } from "@/components/AvailabilityGridView";
+import { SendLibraryDocModal } from "@/components/SendLibraryDocModal";
 
 const CRITERIA = ["Values & motivation", "Person-centred care", "Safeguarding awareness", "Communication", "Reliability", "Scenario judgement"];
 
@@ -75,24 +76,12 @@ export default function CandidateDetail() {
     onSuccess: () => { inv(); toast.success("Compliance documents requested"); },
     onError: (e) => toast.error(e.message),
   });
-  const prepareOffer = trpc.hr2.prepareOfferDraft.useMutation({
-    onSuccess: () => { inv(); toast.success("Offer draft ready for review"); },
+  const withdrawSend = trpc.hr2.withdrawLibrarySend.useMutation({
+    onSuccess: () => { inv(); toast.success("Document withdrawn"); },
     onError: (e) => toast.error(e.message),
   });
-  const approveOffer = trpc.hr2.approveOfferLetter.useMutation({
-    onSuccess: () => { inv(); toast.success("Offer approved — you can send it now"); },
-    onError: (e) => toast.error(e.message),
-  });
-  const updateOffer = trpc.hr2.updateOfferContent.useMutation({
-    onSuccess: () => { inv(); toast.success("Offer content saved — approve again before sending"); },
-    onError: (e) => toast.error(e.message),
-  });
-  const sendOffer = trpc.hr2.sendOfferLetter.useMutation({
-    onSuccess: () => { inv(); toast.success("Offer letter emailed to the candidate"); },
-    onError: (e) => toast.error(e.message),
-  });
-  const sendContract = trpc.hr2.sendEmploymentContract.useMutation({
-    onSuccess: () => { inv(); toast.success("Main employment contract emailed to the candidate"); },
+  const librarySendUrl = trpc.hr2.librarySendUrl.useMutation({
+    onSuccess: ({ url }) => window.open(url, "_blank", "noopener,noreferrer"),
     onError: (e) => toast.error(e.message),
   });
   const markTrainingComplete = trpc.hr2.markTrainingComplete.useMutation({
@@ -107,8 +96,9 @@ export default function CandidateDetail() {
   const [rejectOpen, setRejectOpen] = useState(false);
   const [overrideOpen, setOverrideOpen] = useState(false);
   const [proposeOpen, setProposeOpen] = useState(false);
-  const [editingOffer, setEditingOffer] = useState(false);
-  const [offerDraftText, setOfferDraftText] = useState("");
+  const [sendOfferOpen, setSendOfferOpen] = useState(false);
+  const [sendContractOpen, setSendContractOpen] = useState(false);
+  const [resendOffer, setResendOffer] = useState(false);
 
   if (q.isLoading) return <Loading rows={6} />;
   if (q.error) return <ErrorState message={q.error.message} onRetry={() => q.refetch()} />;
@@ -164,31 +154,31 @@ export default function CandidateDetail() {
                 <FileCheck2 className="h-3.5 w-3.5 mr-1" /> Request compliance docs
               </Button>
             )}
-            {stage === "compliance_docs_complete" && !d.offer && (
-              <Button size="sm" variant="outline" disabled={prepareOffer.isPending} onClick={() => prepareOffer.mutate({ applicationId: app.id })}>
-                <FileCheck2 className="h-3.5 w-3.5 mr-1" /> Prepare offer draft
+            {d.canSendOfferLetter && !(d.librarySends ?? []).some((s) => s.docType === "offer_letter" && ["sent", "viewed", "accepted"].includes(s.status)) && (
+              <Button size="sm" onClick={() => { setResendOffer(false); setSendOfferOpen(true); }}>
+                <FileCheck2 className="h-3.5 w-3.5 mr-1" /> Send Offer Letter
               </Button>
             )}
-            {d.offer && !d.offer.sentAt && d.offer.templateVersion !== "approved" && (
-              <Button size="sm" variant="outline" disabled={approveOffer.isPending} onClick={() => approveOffer.mutate({ applicationId: app.id })}>
-                <BadgeCheck className="h-3.5 w-3.5 mr-1" /> Approve offer
-              </Button>
-            )}
-            {d.offer && !d.offer.sentAt && d.offer.templateVersion === "approved" && (
-              <Button size="sm" disabled={sendOffer.isPending} onClick={() => sendOffer.mutate({ applicationId: app.id })}>
-                <FileCheck2 className="h-3.5 w-3.5 mr-1" /> Send offer letter
-              </Button>
-            )}
-            {stage === "offer_sent" && d.offer && !d.offer.acceptedAt && (
-              <Button size="sm" variant="outline" disabled={sendOffer.isPending} onClick={() => sendOffer.mutate({ applicationId: app.id, forceResend: true })}>
+            {(d.librarySends ?? []).some((s) => s.docType === "offer_letter" && ["sent", "viewed"].includes(s.status)) && (
+              <Button size="sm" variant="outline" onClick={() => { setResendOffer(true); setSendOfferOpen(true); }}>
                 <FileCheck2 className="h-3.5 w-3.5 mr-1" /> Resend offer letter
               </Button>
             )}
-            {["compliance_docs_complete", "offer_sent", "offer_accepted", "training_booked", "online_training_in_progress", "dbs_verified", "training_complete"].includes(stage) && (
-              <Button size="sm" variant="outline" disabled={sendContract.isPending} onClick={() => sendContract.mutate({ applicationId: app.id })}>
-                <FileText className="h-3.5 w-3.5 mr-1" /> Send employment contract
-              </Button>
-            )}
+            {["offer_accepted", "training_booked", "online_training_in_progress", "dbs_verified", "training_complete", "hired"].includes(stage)
+              || (d.librarySends ?? []).some((s) => s.docType === "offer_letter" && s.status === "accepted") ? (
+              <span title={d.contractGate && !d.contractGate.ready
+                ? d.contractGate.checks.filter((c) => !c.ok).map((c) => c.label).join(" · ")
+                : undefined}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!d.contractGate?.ready || (d.librarySends ?? []).some((s) => s.docType === "employment_contract" && ["sent", "viewed", "accepted"].includes(s.status))}
+                  onClick={() => setSendContractOpen(true)}
+                >
+                  <FileText className="h-3.5 w-3.5 mr-1" /> Send Employment Contract
+                </Button>
+              </span>
+            ) : null}
             {["training_booked", "online_training_in_progress", "dbs_verified"].includes(stage) && (
               <Button size="sm" variant="outline" disabled={markTrainingComplete.isPending} onClick={() => markTrainingComplete.mutate({ applicationId: app.id })}>
                 <GraduationCap className="h-3.5 w-3.5 mr-1" /> Mark training complete
@@ -370,8 +360,8 @@ export default function CandidateDetail() {
             <h2 className="uc-label mb-3">Compliance documents</h2>
             {d.docs.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                Not requested yet — use Approve & request docs after interview. Once every required document
-                (including references) is verified, an offer draft is prepared for review — it is not emailed until you approve and send it.
+                Not requested yet — use Approve & request docs after interview. Offer letters are sent from the
+                Offer Documents library after interview; employment contracts unlock once offer, compliance/refs and training are complete.
               </p>
             ) : (
               <DocChecklist docs={d.docs} onDone={inv} />
@@ -391,90 +381,58 @@ export default function CandidateDetail() {
             )}
           </section>
 
-          {/* Offer + training */}
-          {(d.offer || d.enrolments.length > 0) && (
+          {/* Offer documents sent + training */}
+          {((d.librarySends ?? []).length > 0 || d.enrolments.length > 0) && (
             <section className="uc-card p-5" aria-label="Offer and training">
-              {d.offer && (
+              {(d.librarySends ?? []).length > 0 && (
                 <div className="mb-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <h2 className="uc-label">Offer letter</h2>
-                    <div className="flex items-center gap-2">
-                      <Chip
-                        value={d.offer.acceptedAt ? "signed" : d.offer.sentAt ? "offer_sent" : d.offer.templateVersion === "approved" ? "approved" : "review"}
-                        label={
-                          d.offer.acceptedAt
-                            ? `Accepted ${fmtDate(d.offer.acceptedAt)}`
-                            : d.offer.sentAt
-                              ? "Awaiting signature"
-                              : d.offer.templateVersion === "approved"
-                                ? "Approved — ready to send"
-                                : "Draft — review & approve"
-                        }
-                      />
-                      {d.offer.sentAt && <OfferPdfButton applicationId={Number(app.id)} />}
-                    </div>
-                  </div>
-                  {editingOffer ? (
-                    <div className="space-y-2">
-                      <Textarea
-                        value={offerDraftText}
-                        onChange={(e) => setOfferDraftText(e.target.value)}
-                        rows={16}
-                        className="font-mono text-xs"
-                      />
-                      <div className="flex gap-2">
-                        <Button
-                          size="sm"
-                          disabled={updateOffer.isPending || offerDraftText.trim().length < 40}
-                          onClick={() => updateOffer.mutate(
-                            { applicationId: app.id, content: offerDraftText },
-                            { onSuccess: () => setEditingOffer(false) },
+                  <h2 className="uc-label mb-2">Offer documents sent</h2>
+                  <ul className="space-y-2 text-sm">
+                    {(d.librarySends ?? []).map((s) => (
+                      <li key={s.id} className="rounded-lg border px-3 py-2.5 flex flex-wrap items-start justify-between gap-2" style={{ borderColor: "var(--line)" }}>
+                        <div>
+                          <p className="font-medium text-[--brand-900]">{s.documentName}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {s.docType === "offer_letter" ? "Offer letter" : "Employment contract"}
+                            {" · "}{fmtDateTime(s.sentAt)}
+                            {s.sentBy ? ` · ${s.sentBy}` : ""}
+                          </p>
+                          {s.signedName && (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Signed as {s.signedName}{s.respondedAt ? ` · ${fmtDateTime(s.respondedAt)}` : ""}
+                            </p>
                           )}
-                        >
-                          Save content
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => setEditingOffer(false)}>Cancel</Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <pre className="whitespace-pre-wrap rounded-lg bg-[--brand-50] p-3 text-xs leading-relaxed border" style={{ borderColor: "var(--line)" }}>
-                        {d.offer.content}
-                      </pre>
-                      {!d.offer.sentAt && (
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setOfferDraftText(d.offer?.content ?? "");
-                              setEditingOffer(true);
-                            }}
-                          >
-                            Edit offer content
-                          </Button>
-                          {d.offer.templateVersion !== "approved" && (
-                            <Button size="sm" disabled={approveOffer.isPending} onClick={() => approveOffer.mutate({ applicationId: app.id })}>
-                              <BadgeCheck className="h-3.5 w-3.5 mr-1" /> Approve
-                            </Button>
-                          )}
-                          {d.offer.templateVersion === "approved" && (
-                            <Button size="sm" disabled={sendOffer.isPending} onClick={() => sendOffer.mutate({ applicationId: app.id })}>
-                              <FileCheck2 className="h-3.5 w-3.5 mr-1" /> Send to candidate
-                            </Button>
+                          {s.declineReason && (
+                            <p className="mt-1 text-xs text-rose-700">Declined: {s.declineReason}</p>
                           )}
                         </div>
-                      )}
-                    </>
-                  )}
-                  {d.offer.signatureName && (
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      Signed by {d.offer.signatureName} · {fmtDateTime(d.offer.acceptedAt)} · IP recorded
-                    </p>
-                  )}
-                  {d.offer.archivedAt && (
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      PDF archived on hire · {fmtDateTime(d.offer.archivedAt)} — remains downloadable here.
+                        <div className="flex flex-col items-end gap-1">
+                          <Chip
+                            value={s.status}
+                            label={
+                              s.status === "accepted" ? (s.docType === "offer_letter" ? "Offer Letter Accepted" : "Contract Signed")
+                                : s.status === "declined" ? (s.docType === "offer_letter" ? "Offer Letter Declined" : "Contract Declined")
+                                  : s.status === "withdrawn" ? "Withdrawn"
+                                    : s.docType === "offer_letter" ? "Offer Letter Sent" : "Contract Sent"
+                            }
+                          />
+                          <div className="flex gap-1">
+                            <Button size="sm" variant="ghost" disabled={librarySendUrl.isPending} onClick={() => librarySendUrl.mutate({ sendId: Number(s.id) })}>
+                              <Download className="h-3.5 w-3.5" />
+                            </Button>
+                            {["sent", "viewed"].includes(s.status) && (
+                              <Button size="sm" variant="ghost" disabled={withdrawSend.isPending} onClick={() => withdrawSend.mutate({ sendId: Number(s.id) })}>
+                                Withdraw
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  {d.contractGate && !d.contractGate.ready && (
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      Employment contract locked until: {d.contractGate.checks.filter((c) => !c.ok).map((c) => c.label).join("; ")}.
                     </p>
                   )}
                 </div>
@@ -535,7 +493,7 @@ export default function CandidateDetail() {
               )}
             </section>
           )}
-          {!d.offer && d.enrolments.length === 0 && ["training_booked", "online_training_in_progress", "dbs_verified", "training_complete"].includes(stage) && (
+          {(d.librarySends ?? []).length === 0 && d.enrolments.length === 0 && ["training_booked", "online_training_in_progress", "dbs_verified", "training_complete"].includes(stage) && (
             <section className="uc-card p-5" aria-label="Training">
               <h2 className="uc-label mb-2">Training</h2>
               <p className="text-sm text-muted-foreground">No enrolments yet — schedule sessions or assign online courses from Training.</p>
@@ -578,6 +536,21 @@ export default function CandidateDetail() {
       <OverrideDialog open={overrideOpen} onClose={() => setOverrideOpen(false)} current={stage}
         onConfirm={(to, reason) => move.mutate({ applicationId: app.id, to: to as never, reason, override: true })} />
       <ProposeSlotsDialog open={proposeOpen} onClose={() => setProposeOpen(false)} applicationId={app.id} onDone={inv} />
+      <SendLibraryDocModal
+        open={sendOfferOpen}
+        onClose={() => setSendOfferOpen(false)}
+        applicationId={Number(app.id)}
+        docType="offer_letter"
+        forceResend={resendOffer}
+        onSent={inv}
+      />
+      <SendLibraryDocModal
+        open={sendContractOpen}
+        onClose={() => setSendContractOpen(false)}
+        applicationId={Number(app.id)}
+        docType="employment_contract"
+        onSent={inv}
+      />
     </div>
   );
 }
@@ -908,19 +881,6 @@ function ScorecardForm({ applicationId, onDone }: { applicationId: number; onDon
         </div>
       </div>
     </section>
-  );
-}
-
-function OfferPdfButton({ applicationId }: { applicationId: number }) {
-  const download = trpc.hr2.offerLetterUrl.useMutation({
-    onSuccess: ({ url }) => window.open(url, "_blank", "noopener,noreferrer"),
-    onError: (e) => toast.error(e.message),
-  });
-  return (
-    <Button size="sm" variant="outline" className="h-7" disabled={download.isPending}
-      onClick={() => download.mutate({ applicationId })}>
-      <Download className="h-3.5 w-3.5 mr-1" /> {download.isPending ? "Preparing…" : "Download PDF"}
-    </Button>
   );
 }
 

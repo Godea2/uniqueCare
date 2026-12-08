@@ -17,8 +17,13 @@ import {
   type FormAnswers, type JobRequirement,
 } from "@contracts/form-schema";
 
-/** While the system is being built, past interview slots stay visible and bookable. Set to false before go-live. */
-export const ALLOW_PAST_INTERVIEW_SLOTS = true;
+/** Candidates must only see/book future slots. Admins still see past slots for history. */
+export const ALLOW_PAST_INTERVIEW_SLOTS = false;
+
+/** Absolute instant comparison — slot timestamptz already encodes Europe/London wall time as UTC. */
+export function slotStartsInFuture(startsAt: string | Date, nowMs = Date.now()): boolean {
+  return new Date(startsAt).getTime() > nowMs;
+}
 
 // Allowed stage transitions (state machine). Admins can override with a reason.
 const ALLOWED: Record<ApplicationStage, ApplicationStage[]> = {
@@ -30,8 +35,8 @@ const ALLOWED: Record<ApplicationStage, ApplicationStage[]> = {
   pre_interview_forms_complete: ["interview_booked", "rejected", "withdrawn"],
   interview_booked: ["interviewed", "rejected", "withdrawn"],
   interviewed: ["approved", "rejected", "withdrawn"],
-  approved: ["compliance_docs_requested", "rejected", "withdrawn"],
-  compliance_docs_requested: ["compliance_docs_complete", "rejected", "withdrawn"],
+  approved: ["compliance_docs_requested", "offer_sent", "rejected", "withdrawn"],
+  compliance_docs_requested: ["compliance_docs_complete", "offer_sent", "rejected", "withdrawn"],
   compliance_docs_complete: ["offer_sent", "rejected", "withdrawn"],
   offer_sent: ["offer_accepted", "rejected", "withdrawn"],
   offer_accepted: ["training_booked", "rejected", "withdrawn"],
@@ -152,11 +157,11 @@ export async function emailCandidate(
     },
     offer_sent: {
       subject: `Your offer for ${p.job.title}`,
-      body: `${hi}\n\nWe are delighted to offer you the position of ${p.job.title}.\n\nYour offer letter is attached to this email as a PDF. Please also read and accept it in your candidate portal:\n${link}\n\n${sign}`,
+      body: `${hi}\n\nWe are delighted to offer you the position of ${p.job.title}.${extra?.note ? `\n\n${extra.note}` : ""}\n\nYour offer letter is attached. Please open your candidate portal to view and respond:\n${link}\n\n${sign}`,
     },
     employment_contract_sent: {
       subject: `Your employment contract — ${p.job.title}`,
-      body: `${hi}\n\nPlease find attached your main employment contract for ${p.job.title} at ${org.name}.\n\nRead it carefully. Your manager will arrange signing for your staff file. You can also see your onboarding progress in your candidate portal:\n${link}\n\n${sign}`,
+      body: `${hi}\n\nPlease find attached your main employment contract for ${p.job.title} at ${org.name}.${extra?.note ? `\n\n${extra.note}` : ""}\n\nOpen your candidate portal to view and sign:\n${link}\n\n${sign}`,
     },
     training_invite: {
       subject: `Your training for ${p.job.title}`,
@@ -229,7 +234,7 @@ export async function complianceApplication(candidateId: number) {
 /** A slot a candidate for this job can see: for this job or any job, and not in the past (unless allowed). */
 export const slotOpenForJob = (s: InterviewSlots, jobId: number) =>
   (s.jobPostingId == null || Number(s.jobPostingId) === jobId) &&
-  (ALLOW_PAST_INTERVIEW_SLOTS || new Date(s.startsAt).getTime() > Date.now());
+  (ALLOW_PAST_INTERVIEW_SLOTS || slotStartsInFuture(s.startsAt));
 
 /** Candidates who can book an interview for the job (or for any job when null), and those still filling in the form. */
 export async function slotAudience(jobPostingId: number | null) {

@@ -8,7 +8,7 @@ import {
   LayoutDashboard, Users, CalendarDays, ShieldCheck, Headset, Briefcase,
   Settings, ScrollText, Bell, Search, LogOut, UserCog, ClipboardList, KeyRound,
   CalendarRange, Stethoscope, FileCheck2, GraduationCap, Network,
-  ClipboardCheck, Star, AlertTriangle, FileText, FileOutput, ChevronDown, PhoneCall,
+  ClipboardCheck, Star, AlertTriangle, FileText, FileOutput, FileStack, ChevronDown, PhoneCall,
   HelpCircle, Map, Compass, Menu, X, Globe, MessageSquare, Mail, Newspaper,
   HeartHandshake, MapPin, LayoutTemplate, Palette, ImageIcon, Building2, Award, Bot,
 } from "lucide-react";
@@ -48,6 +48,7 @@ const NAV: NavGroup[] = [
       { label: "Interviews", path: "/recruitment/interviews", icon: CalendarDays, roles: ["super_admin", "admin", "interview_panel", "team_leader"] },
       { label: "Compliance checks", path: "/recruitment/compliance", icon: FileCheck2, roles: OFFICE },
       { label: "Outgoing documents", path: "/recruitment/outgoing-documents", icon: FileOutput, roles: OFFICE },
+      { label: "Offer Documents", path: "/recruitment/offer-documents", icon: FileStack, roles: OFFICE },
       { label: "Training", path: "/recruitment/training", icon: GraduationCap, roles: OFFICE },
     ],
   },

@@ -109,16 +109,20 @@ export default function Portal() {
           <DocsSection token={token!} docs={d.docs} />
         )}
 
-        {d.offer && stage === "offer_sent" && (
+        {(d.librarySends?.length ?? 0) > 0 && (
+          <MyOffersSection token={token!} sends={d.librarySends ?? []} />
+        )}
+
+        {!(d.librarySends?.some((s) => s.docType === "offer_letter") ?? false) && d.offer && stage === "offer_sent" && (
           <OfferSection token={token!} content={d.offer.content ?? ""} />
         )}
-        {d.offer?.acceptedAt && (
+        {!(d.librarySends?.some((s) => s.docType === "offer_letter" && s.status === "accepted") ?? false) && d.offer?.acceptedAt && (
           <div className="uc-card border-l-4 border-l-green-500 p-4 text-sm">
             <p className="font-medium text-green-800">Offer accepted — signed as {d.offer.signatureName} on {fmtDate(d.offer.acceptedAt)}.</p>
           </div>
         )}
 
-        {d.offerAccepted && (
+        {(d.offerAccepted || (d.librarySends ?? []).some((s) => s.docType === "offer_letter" && s.status === "accepted")) && (
           <TrainingSection token={token!} enrolments={d.enrolments} sessions={d.sessions} />
         )}
 
@@ -420,7 +424,7 @@ function BookingSection({ token, slots, booking, slot }: {
 
       {slots.length === 0 && !booking && (
         <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-          Interview times aren't open yet. We'll email you as soon as they are, so there's nothing you need to do for now.
+          No interview slots are currently available. Please check back soon.
         </p>
       )}
 
@@ -760,7 +764,114 @@ function DocCard({ doc, uploading, onFile, onText, textPending }: {
   );
 }
 
-/* ── Offer acceptance ── */
+/* ── My Offers (library document snapshots) ── */
+function MyOffersSection({ token, sends }: {
+  token: string;
+  sends: {
+    id: number | bigint; docType: string; documentName: string; status: string;
+    snapshotFileName: string; message: string | null; sentAt: string | Date;
+    signedName: string | null; respondedAt: string | Date | null; declineReason: string | null;
+  }[];
+}) {
+  const utils = trpc.useUtils();
+  const [sig, setSig] = useState("");
+  const [agree, setAgree] = useState(false);
+  const [declineReason, setDeclineReason] = useState("");
+  const [activeId, setActiveId] = useState<number | null>(null);
+  const download = trpc.portal.librarySendUrl.useMutation({
+    onSuccess: ({ url }) => window.open(url, "_blank", "noopener,noreferrer"),
+    onError: (e) => toast.error(e.message),
+  });
+  const respond = trpc.portal.respondLibrarySend.useMutation({
+    onSuccess: (_d, vars) => {
+      utils.portal.get.invalidate({ token });
+      toast.success(vars.accept ? "Thank you — recorded." : "Response recorded.");
+      setSig(""); setAgree(false); setDeclineReason(""); setActiveId(null);
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  return (
+    <section className="uc-card border-l-4 border-l-[--brand-600] p-5 space-y-4">
+      <h2 className="flex items-center gap-2 font-semibold text-[--brand-900]">
+        <PenLine className="h-4 w-4 text-[--brand-600]" /> My Offers
+      </h2>
+      {sends.map((s) => {
+        const open = ["sent", "viewed"].includes(s.status);
+        const id = Number(s.id);
+        return (
+          <div key={s.id} className="rounded-xl border p-4" style={{ borderColor: "var(--line)" }}>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="font-medium text-[--brand-900]">{s.documentName}</p>
+                <p className="text-xs text-muted-foreground">
+                  {s.docType === "offer_letter" ? "Offer letter" : "Employment contract"} · {fmtDate(s.sentAt)}
+                </p>
+                {s.message && <p className="mt-1 text-sm text-muted-foreground">{s.message}</p>}
+              </div>
+              <Chip
+                value={s.status}
+                label={
+                  s.status === "accepted" ? "Accepted"
+                    : s.status === "declined" ? "Declined"
+                      : "Awaiting your response"
+                }
+              />
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="outline" disabled={download.isPending}
+                onClick={() => download.mutate({ token, sendId: id })}>
+                View / download
+              </Button>
+            </div>
+            {s.status === "accepted" && s.signedName && (
+              <p className="mt-2 text-sm text-green-800">Signed as {s.signedName}{s.respondedAt ? ` on ${fmtDate(s.respondedAt)}` : ""}.</p>
+            )}
+            {s.status === "declined" && (
+              <p className="mt-2 text-sm text-rose-700">Declined{s.declineReason ? `: ${s.declineReason}` : "."}</p>
+            )}
+            {open && (
+              <div className="mt-4 space-y-3 border-t pt-3" style={{ borderColor: "var(--line)" }}>
+                <div>
+                  <Label htmlFor={`sig-${id}`}>Type your full name to {s.docType === "offer_letter" ? "accept" : "sign"}</Label>
+                  <Input id={`sig-${id}`} value={activeId === id ? sig : ""} onChange={(e) => { setActiveId(id); setSig(e.target.value); }}
+                    placeholder="Your full legal name" className="font-serif text-lg italic" />
+                </div>
+                <label className="flex items-start gap-2 text-sm">
+                  <Checkbox checked={activeId === id && agree} onCheckedChange={(v) => { setActiveId(id); setAgree(v === true); }} />
+                  I have read this document and {s.docType === "offer_letter" ? "accept this offer of employment" : "confirm I have received and accept this contract"}.
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    disabled={(activeId === id ? sig : "").length < 2 || !(activeId === id && agree) || respond.isPending}
+                    onClick={() => respond.mutate({ token, sendId: id, accept: true, signatureName: sig })}
+                  >
+                    {s.docType === "offer_letter" ? "Sign and accept" : "Sign contract"}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={respond.isPending}
+                    onClick={() => respond.mutate({ token, sendId: id, accept: false, declineReason: declineReason || undefined })}
+                  >
+                    Decline
+                  </Button>
+                </div>
+                <Input
+                  placeholder="Optional reason if declining"
+                  value={activeId === id ? declineReason : ""}
+                  onChange={(e) => { setActiveId(id); setDeclineReason(e.target.value); }}
+                />
+                <p className="text-[11px] text-muted-foreground">Your name, the date/time and your IP address are recorded.</p>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+/* ── Offer acceptance (legacy generated text offers) ── */
 function OfferSection({ token, content }: { token: string; content: string }) {
   const utils = trpc.useUtils();
   const [sig, setSig] = useState("");

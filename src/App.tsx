@@ -14,6 +14,7 @@ import CandidateDetail from "./pages/recruitment/CandidateDetail";
 import Interviews from "./pages/recruitment/Interviews";
 import ComplianceQueue from "./pages/recruitment/ComplianceQueue";
 import OutgoingDocuments from "./pages/recruitment/OutgoingDocuments";
+import OfferDocuments from "./pages/recruitment/OfferDocuments";
 import Training from "./pages/recruitment/Training";
 
 import StaffDirectory from "./pages/staff/StaffDirectory";
@@ -143,6 +144,7 @@ export default function App() {
       <Route path="/recruitment/interviews" element={<Guard roles={INTERVIEW_ROLES}><Interviews /></Guard>} />
       <Route path="/recruitment/compliance" element={<Guard roles={RECRUITMENT_ROLES}><ComplianceQueue /></Guard>} />
       <Route path="/recruitment/outgoing-documents" element={<Guard roles={RECRUITMENT_ROLES}><OutgoingDocuments /></Guard>} />
+      <Route path="/recruitment/offer-documents" element={<Guard roles={RECRUITMENT_ROLES}><OfferDocuments /></Guard>} />
       <Route path="/recruitment/training" element={<Guard roles={RECRUITMENT_ROLES}><Training /></Guard>} />
 
       <Route path="/staff" element={<Guard roles={STAFF_DIRECTORY_ROLES}><StaffDirectory /></Guard>} />

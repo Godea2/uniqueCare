@@ -7,9 +7,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { UserX, Table2, LayoutGrid, Download, Layers } from "lucide-react";
+import { UserX, Table2, LayoutGrid, Download, Layers, FileCheck2 } from "lucide-react";
 import { toast } from "sonner";
 import type { RouterOutputs } from "@/lib/router-types";
+import { SendLibraryDocModal } from "@/components/SendLibraryDocModal";
 
 type PipelineRow = RouterOutputs["hr"]["pipeline"][number];
 
@@ -61,6 +62,7 @@ export default function Pipeline() {
   const [selected, setSelected] = useState<number[]>([]);
   const [screenOutOpen, setScreenOutOpen] = useState(false);
   const [reason, setReason] = useState("");
+  const [sendOfferAppId, setSendOfferAppId] = useState<number | null>(null);
   const screen = trpc.hr.runScreening.useMutation({
     onSuccess: (r) => { utils.hr.pipeline.invalidate(); toast.success(`Screened — score ${r.score}`); },
     onError: (e) => toast.error(e.message),
@@ -268,17 +270,27 @@ export default function Pipeline() {
                             </span>
                           )}
                         </div>
-                        <div className="mt-2 flex items-center justify-between">
+                        <div className="mt-2 flex items-center justify-between gap-1">
                           <span className="text-[10px] text-muted-foreground">{fmtDate(a.createdAt)}</span>
-                          {a.stage === "applied" && a.aiScore === null && (
-                            <Button
-                              size="sm" variant="ghost" className="h-6 px-2 text-[11px] text-[--brand-600]"
-                              disabled={screen.isPending}
-                              onClick={() => screen.mutate({ applicationId: Number(a.id) })}
-                            >
-                              Screen
-                            </Button>
-                          )}
+                          <div className="flex items-center gap-1">
+                            {["approved", "compliance_docs_requested", "compliance_docs_complete"].includes(a.stage) && (
+                              <Button
+                                size="sm" variant="ghost" className="h-6 px-2 text-[11px] text-[--brand-600]"
+                                onClick={() => setSendOfferAppId(Number(a.id))}
+                              >
+                                <FileCheck2 className="h-3 w-3 mr-0.5" /> Offer
+                              </Button>
+                            )}
+                            {a.stage === "applied" && a.aiScore === null && (
+                              <Button
+                                size="sm" variant="ghost" className="h-6 px-2 text-[11px] text-[--brand-600]"
+                                disabled={screen.isPending}
+                                onClick={() => screen.mutate({ applicationId: Number(a.id) })}
+                              >
+                                Screen
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -312,6 +324,16 @@ export default function Pipeline() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {sendOfferAppId != null && (
+        <SendLibraryDocModal
+          open
+          onClose={() => setSendOfferAppId(null)}
+          applicationId={sendOfferAppId}
+          docType="offer_letter"
+          onSent={() => { utils.hr.pipeline.invalidate(); setSendOfferAppId(null); }}
+        />
+      )}
     </div>
   );
 }

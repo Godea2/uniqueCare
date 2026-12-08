@@ -82,8 +82,8 @@ export default function Interviews() {
                 <div className="flex items-center justify-between gap-2">
                   <p className="font-semibold text-[--brand-900]">{fmtDate(s.startsAt)}</p>
                   <Chip
-                    value={s.state === "closed" ? "closed" : s.state}
-                    label={`${s.stateLabel} · ${s.bookedCount}/${s.capacity ?? 1}`}
+                    value={s.state === "closed" || (s as { past?: boolean }).past ? "closed" : s.state}
+                    label={`${s.stateLabel ?? ((s as { past?: boolean }).past ? "Past" : s.state)} · ${s.bookedCount}/${s.capacity ?? 1}`}
                   />
                 </div>
                 <p className="text-sm text-muted-foreground mt-0.5 flex items-center gap-1">

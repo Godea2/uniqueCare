@@ -5,13 +5,14 @@ import { db } from "../db";
 import type {
   Applications, Candidates, JobPostings, PreInterviewForms, InterviewSlots,
   InterviewBookings, ComplianceDocuments, ComplianceRequirements, OfferLetters,
+  CandidateOfferSends,
   TrainingCourses, TrainingSessions, TrainingEnrolments,
 } from "@db/schema";
 import { waitUntil } from "@vercel/functions";
 import { audit, notifyRoles } from "../util";
 import { documentUploadTarget, inspectDocument, removeDocument, saveDocument, sniffDocument } from "../lib/cv-store";
 import { appUrl } from "../lib/app-url";
-import { complianceApplication, emailCandidate, emailSlotsOpenIfAny, slotOpenForJob as slotOpen } from "../lib/recruitment";
+import { complianceApplication, emailCandidate, emailSlotsOpenIfAny, slotOpenForJob as slotOpen, slotStartsInFuture } from "../lib/recruitment";
 import { sessionWhen, sessionWhere } from "../lib/training";
 import { slotCapacity, slotUiState, SLOT_STATE_LABEL } from "../lib/interview-slots";
 import {
@@ -20,6 +21,7 @@ import {
   resolveComplianceRequirement,
 } from "../lib/compliance-docs";
 import { recordTrainingOutcome } from "../lib/training-outcome";
+import { librarySendDownloadUrl, markSendViewed, respondToLibrarySend } from "../lib/offer-documents";
 import { DbError } from "../db";
 
 async function appByToken(portalToken: string) {
@@ -28,6 +30,41 @@ async function appByToken(portalToken: string) {
   const candidate = await db.from("candidates").eq("id", app.candidateId).first<Candidates>();
   const job = await db.from("jobPostings").eq("id", app.jobPostingId).first<JobPostings>();
   return { app, candidate: candidate!, job: job! };
+}
+
+async function enrolMandatoryOnline(candidateId: number) {
+  const courses = await db.from("trainingCourses").eq("mandatory", true).many<TrainingCourses>();
+  for (const c of courses.filter((c) => c.type === "online")) {
+    const has = await db.from("trainingEnrolments")
+      .eq("courseId", c.id).eq("personType", "candidate")
+      .eq("personId", candidateId).first<TrainingEnrolments>();
+    if (!has) {
+      await db.from("trainingEnrolments").insert({
+        courseId: c.id, personType: "candidate", personId: candidateId, status: "invited",
+      });
+    }
+  }
+  return courses;
+}
+
+async function notifyOfferAccepted(app: Applications, candidate: Candidates, baseUrl: string) {
+  const courses = await db.from("trainingCourses").eq("mandatory", true).many<TrainingCourses>();
+  const upcoming = (await db.from("trainingSessions").gt("startsAt", new Date()).many<TrainingSessions>())
+    .filter((s) => courses.some((c) => c.id === s.courseId));
+  await notifyRoles(["admin", "super_admin"], {
+    type: "hr", title: `Offer accepted — ${candidate.firstName} ${candidate.lastName}`,
+    body: upcoming.length
+      ? "Online training has been assigned. They have been asked to book a classroom induction."
+      : "Online training has been assigned. There are no induction dates yet. Add one in Training so they can book.",
+    link: upcoming.length ? `/recruitment/pipeline/${app.id}` : "/recruitment/training",
+  });
+  const online = courses.filter((c) => c.type === "online").length;
+  waitUntil(emailCandidate(Number(app.id), "training_invite", baseUrl, {
+    note: [
+      online ? `You have ${online} online course${online === 1 ? "" : "s"} to complete.` : "",
+      upcoming.length ? "Induction dates are open now." : "We will email you as soon as an induction date is available.",
+    ].filter(Boolean).join(" "),
+  }).catch(() => {}));
 }
 
 /** Upcoming sessions as a candidate sees them; the joining link only once they have a place. */
@@ -130,11 +167,18 @@ export const portalRouter = createRouter({
       const allSlots = formsComplete
         ? await db.from("interviewSlots").order("startsAt", "asc").many<InterviewSlots>()
         : [];
-      // Shared job pool only — private proposed times are returned separately
-      const openSlots = allSlots.filter((s) =>
-        slotOpen(s, Number(job.id)) && (s.applicationId == null || s.applicationId === undefined));
+      // Shared job pool only — private proposed times are returned separately.
+      // Past and full slots are never returned to candidates.
+      const openSlots = allSlots.filter((s) => {
+        if (!(s.applicationId == null || s.applicationId === undefined)) return false;
+        if (!slotOpen(s, Number(job.id))) return false;
+        if (!slotStartsInFuture(s.startsAt)) return false;
+        const bookedCount = slotBookings.filter((b) => Number(b.slotId) === Number(s.id)).length;
+        if (bookedCount >= slotCapacity(s) && Number(s.id) !== myBookedSlotId) return false;
+        return true;
+      });
       const proposedRaw = allSlots.filter((s) =>
-        Number(s.applicationId) === Number(app.id) && new Date(s.startsAt).getTime() > Date.now());
+        Number(s.applicationId) === Number(app.id) && slotStartsInFuture(s.startsAt));
       const appBookings = await db.from("interviewBookings").eq("applicationId", app.id).many<InterviewBookings>();
       const docs = await db.from("complianceDocuments")
         .eq("ownerType", "candidate").eq("ownerId", candidate.id).many<ComplianceDocuments>();
@@ -176,6 +220,8 @@ export const portalRouter = createRouter({
           }),
         // Only expose issued offers to the candidate (drafts stay internal until sent).
         offer: offer?.sentAt ? offer : null, complianceDone, offerAccepted,
+        librarySends: (await db.from("candidateOfferSends").eq("applicationId", app.id).order("id", "desc").many<CandidateOfferSends>())
+          .filter((s) => s.status !== "withdrawn"),
         enrolments: enrolments.map((e) => ({ ...e, course: courses.find((c) => c.id === e.courseId) })),
         sessions: offerAccepted ? await portalSessions(sessions, courses, enrolments) : [],
         stageIndex: APPLICATION_STAGE_ORDER.indexOf(app.stage),
@@ -233,10 +279,10 @@ export const portalRouter = createRouter({
       }
       // Private proposed slots skip the shared job-pool open check
       if (slot.applicationId == null && !slotOpen(slot, Number(job.id))) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "This slot is no longer available." });
+        throw new TRPCError({ code: "NOT_FOUND", message: "This interview time is no longer available. Please refresh and pick another." });
       }
-      if (slot.applicationId != null && new Date(slot.startsAt).getTime() <= Date.now()) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "This slot is no longer available." });
+      if (!slotStartsInFuture(slot.startsAt)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "This interview time has already passed. Please refresh and pick another." });
       }
       const capacity = slotCapacity(slot);
       const current = await db.from("interviewBookings").eq("applicationId", app.id).eq("status", "booked").first<InterviewBookings>();
@@ -417,35 +463,51 @@ export const portalRouter = createRouter({
         from: "offer_sent", to: "offer_accepted", actor: `Candidate (portal, signed as ${input.signatureName})`, at: new Date().toISOString(),
       }];
       await db.from("applications").eq("id", app.id).update({ stage: "offer_accepted", stageHistory: history as never });
-      // automation: enrol on mandatory online courses
-      const courses = await db.from("trainingCourses").eq("mandatory", true).many<TrainingCourses>();
-      for (const c of courses.filter((c) => c.type === "online")) {
-        const has = await db.from("trainingEnrolments")
-          .eq("courseId", c.id).eq("personType", "candidate")
-          .eq("personId", candidate.id).first<TrainingEnrolments>();
-        if (!has) {
-          await db.from("trainingEnrolments").insert({
-            courseId: c.id, personType: "candidate", personId: candidate.id, status: "invited",
-          });
+      await enrolMandatoryOnline(candidate.id);
+      await audit("Candidate (portal)", "offer_accepted", "applications", app.id);
+      await notifyOfferAccepted(app, candidate, appUrl(ctx.req));
+      return { ok: true };
+    }),
+
+  /** View / download a library send snapshot (exact file). */
+  librarySendUrl: publicQuery
+    .input(z.object({ token: z.string(), sendId: z.number() }))
+    .mutation(async ({ input }) => {
+      const { app } = await appByToken(input.token);
+      const send = await db.from("candidateOfferSends").eq("id", input.sendId).first<CandidateOfferSends>();
+      if (!send || Number(send.applicationId) !== Number(app.id) || send.status === "withdrawn") {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Document not found." });
+      }
+      await markSendViewed(Number(send.id), Number(app.id));
+      return { url: await librarySendDownloadUrl(send), fileName: send.snapshotFileName };
+    }),
+
+  respondLibrarySend: publicQuery
+    .input(z.object({
+      token: z.string(),
+      sendId: z.number(),
+      accept: z.boolean(),
+      signatureName: z.string().min(2).optional(),
+      declineReason: z.string().trim().max(1000).optional(),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const { app, candidate } = await appByToken(input.token);
+      const ip = ctx.req.headers.get("x-forwarded-for") ?? "";
+      await respondToLibrarySend({
+        sendId: input.sendId,
+        applicationId: Number(app.id),
+        accept: input.accept,
+        signedName: input.signatureName,
+        declineReason: input.declineReason,
+        ip,
+      });
+      if (input.accept) {
+        const send = await db.from("candidateOfferSends").eq("id", input.sendId).first<CandidateOfferSends>();
+        if (send?.docType === "offer_letter") {
+          await enrolMandatoryOnline(candidate.id);
+          await notifyOfferAccepted(app, candidate, appUrl(ctx.req));
         }
       }
-      await audit("Candidate (portal)", "offer_accepted", "applications", app.id);
-      const upcoming = (await db.from("trainingSessions").gt("startsAt", new Date()).many<TrainingSessions>())
-        .filter((s) => courses.some((c) => c.id === s.courseId));
-      await notifyRoles(["admin", "super_admin"], {
-        type: "hr", title: `Offer accepted — ${candidate.firstName} ${candidate.lastName}`,
-        body: upcoming.length
-          ? "Online training has been assigned. They have been asked to book a classroom induction."
-          : "Online training has been assigned. There are no induction dates yet. Add one in Training so they can book.",
-        link: upcoming.length ? `/recruitment/pipeline/${app.id}` : "/recruitment/training",
-      });
-      const online = courses.filter((c) => c.type === "online").length;
-      waitUntil(emailCandidate(Number(app.id), "training_invite", appUrl(ctx.req), {
-        note: [
-          online ? `You have ${online} online course${online === 1 ? "" : "s"} to complete.` : "",
-          upcoming.length ? "Induction dates are open now." : "We will email you as soon as an induction date is available.",
-        ].filter(Boolean).join(" "),
-      }).catch(() => {}));
       return { ok: true };
     }),
 
