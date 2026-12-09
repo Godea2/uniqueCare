@@ -23,6 +23,7 @@ import {
   type OfferDocuments,
   type OfferLetters,
   type OutgoingDocuments,
+  type PlanReviews,
   type PreInterviewForms,
   type References,
   type StaffProfiles,
@@ -1634,6 +1635,115 @@ export const hrRouter2 = createRouter({
           message: err instanceof Error ? err.message : "Upload failed.",
         });
       }
+    }),
+
+  /**
+   * Extend the expiry / due date on a tracker row without uploading a new file.
+   * Registered Managers (super_admin / admin) only.
+   */
+  extendDocumentExpiry: authedQuery
+    .input(z.object({
+      subjectType: z.enum(["compliance", "training", "plan_review"]),
+      subjectId: z.number().int().positive(),
+      expiresAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      reason: z.string().trim().max(500).optional(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      const today = new Date().toISOString().slice(0, 10);
+      if (input.expiresAt < today) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Choose a new expiry date that is today or in the future.",
+        });
+      }
+
+      if (input.subjectType === "compliance") {
+        const doc = await db.from("complianceDocuments").eq("id", input.subjectId).first<ComplianceDocuments>();
+        if (!doc || doc.ownerType !== "staff") {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Document not found." });
+        }
+        if (doc.status === "superseded" || doc.status === "cancelled") {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "This document is no longer active." });
+        }
+        if (isNonExpiringComplianceKey(doc.requirementKey)) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "This document type does not expire." });
+        }
+        if (doc.expiresAt && input.expiresAt < doc.expiresAt.slice(0, 10)) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "The new date must be on or after the current expiry date. Use Renew if you are replacing the document.",
+          });
+        }
+        await db.from("complianceDocuments").eq("id", doc.id).update({
+          expiresAt: input.expiresAt,
+          ...(doc.status !== "verified"
+            ? { status: "verified", verifiedBy: sc.staff.fullName, verifiedAt: new Date() }
+            : {}),
+        });
+        await clearReminderState("compliance", Number(doc.id));
+        await audit(sc.staff.fullName, "document_expiry_extended", "compliance_documents", doc.id, {
+          previousExpiresAt: doc.expiresAt,
+          expiresAt: input.expiresAt,
+          reason: input.reason ?? null,
+          staffId: Number(doc.ownerId),
+          requirementKey: doc.requirementKey,
+        });
+        await notify({
+          staffId: Number(doc.ownerId),
+          type: "expiry_alert",
+          title: "Document expiry extended",
+          body: `Your ${doc.requirementKey.replaceAll("_", " ")} expiry is now ${input.expiresAt}.`,
+          link: `/staff/${doc.ownerId}`,
+        });
+        return { ok: true };
+      }
+
+      if (input.subjectType === "training") {
+        const enrolment = await db.from("trainingEnrolments").eq("id", input.subjectId).first<TrainingEnrolments>();
+        if (!enrolment || enrolment.personType !== "staff") {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Training record not found." });
+        }
+        if (enrolment.expiresAt && input.expiresAt < enrolment.expiresAt.slice(0, 10)) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "The new date must be on or after the current expiry date.",
+          });
+        }
+        await db.from("trainingEnrolments").eq("id", enrolment.id).update({ expiresAt: input.expiresAt });
+        await clearReminderState("training", Number(enrolment.id));
+        await audit(sc.staff.fullName, "training_expiry_extended", "training_enrolments", enrolment.id, {
+          previousExpiresAt: enrolment.expiresAt,
+          expiresAt: input.expiresAt,
+          reason: input.reason ?? null,
+          staffId: Number(enrolment.personId),
+        });
+        return { ok: true };
+      }
+
+      const review = await db.from("planReviews").eq("id", input.subjectId).first<PlanReviews>();
+      if (!review) throw new TRPCError({ code: "NOT_FOUND", message: "Plan review not found." });
+      if (["completed", "cancelled"].includes(review.status)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "This plan review is already closed." });
+      }
+      if (input.expiresAt < review.dueDate.slice(0, 10)) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "The new due date must be on or after the current due date.",
+        });
+      }
+      await db.from("planReviews").eq("id", review.id).update({
+        dueDate: input.expiresAt,
+        status: review.status === "overdue" ? "scheduled" : review.status,
+      });
+      await clearReminderState("plan_review", Number(review.id));
+      await audit(sc.staff.fullName, "plan_review_due_extended", "plan_reviews", review.id, {
+        previousDueDate: review.dueDate,
+        dueDate: input.expiresAt,
+        reason: input.reason ?? null,
+      });
+      return { ok: true };
     }),
 
   /**
