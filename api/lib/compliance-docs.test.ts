@@ -17,7 +17,7 @@ describe("compliance document form", () => {
   });
 
   it("treats bank, contract, references and proof of address as non-expiring", () => {
-    for (const key of ["bank_details", "signed_contract", "reference_1", "reference_2", "proof_of_address"]) {
+    for (const key of ["bank_details", "signed_contract", "reference_1", "reference_2", "proof_of_address", "proof_of_address_2"]) {
       expect(isNonExpiringComplianceKey(key)).toBe(true);
       expect(complianceKeyTracksExpiry(key)).toBe(false);
     }
@@ -47,8 +47,11 @@ describe("compliance document form", () => {
     expect(resolveComplianceRequirement({ key: "right_to_work", label: "RTW" }).guidance).toBe("Enter Share Code");
   });
 
-  it("labels driving docs and proof of address guidance", () => {
+  it("labels driving docs and two proof of address uploads", () => {
     expect(resolveComplianceRequirement({ key: "driving_docs", label: "old" }).label).toBe("Driver's Licence");
-    expect(resolveComplianceRequirement({ key: "proof_of_address", label: "PoA" }).guidance).toBe("Utility Bill");
+    expect(resolveComplianceRequirement({ key: "proof_of_address", label: "PoA" }).label).toBe("Proof of address 1 (under 3 months old)");
+    expect(resolveComplianceRequirement({ key: "proof_of_address", label: "PoA" }).guidance).toMatch(/utility bill/i);
+    expect(resolveComplianceRequirement({ key: "proof_of_address_2", label: "PoA2" }).label).toBe("Proof of address 2 (under 3 months old)");
+    expect(resolveComplianceRequirement({ key: "proof_of_address_2", label: "PoA2" }).guidance).toMatch(/bank statement/i);
   });
 });

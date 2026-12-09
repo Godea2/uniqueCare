@@ -47,7 +47,7 @@ import { appUrl, orgProfile, portalUrl } from "../lib/app-url";
 import { jobRequirements, liveApplicationSchema, normaliseRequirements, syncJobForm } from "../lib/job-form";
 import { syncStaffAvailabilityFromApplication } from "../lib/availability-sync";
 import {
-  ALLOW_PAST_INTERVIEW_SLOTS, complianceApplication, emailCandidate, emailCandidatesSlotsOpen, emailSlotsOpenIfAny, inviteToInterviewStage,
+  ALLOW_PAST_INTERVIEW_SLOTS, complianceApplication, emailCandidate, emailCandidatesSlotsOpen, emailProposedInterviewTimes, emailSlotsOpenIfAny, inviteToInterviewStage,
   isOpenStage, pushStage, screenApplication, screenInBackground, slotAudience, slotStartsInFuture, supersedeOlderApplications,
 } from "../lib/recruitment";
 import {
@@ -901,8 +901,16 @@ export const hrRouter2 = createRouter({
         notifyNow: input.notifyNow, notifyLater: input.notifyLater,
       });
       const audience = await slotAudience(input.jobPostingId ?? null);
-      if (input.notifyNow) waitUntil(emailCandidatesSlotsOpen(input.jobPostingId ?? null, appUrl(ctx.req)).catch(() => 0));
-      return { id: row.id, readyNow: input.notifyNow ? audience.readyNow : 0, laterSaved };
+      let emailed = 0;
+      if (input.notifyNow) {
+        try {
+          emailed = await emailCandidatesSlotsOpen(input.jobPostingId ?? null, appUrl(ctx.req));
+        } catch (err) {
+          console.error("[createSlot] email failed", err);
+          waitUntil(emailCandidatesSlotsOpen(input.jobPostingId ?? null, appUrl(ctx.req)).catch(() => 0));
+        }
+      }
+      return { id: row.id, readyNow: input.notifyNow ? audience.readyNow : 0, laterSaved, emailed };
     }),
 
   /** Offer 3+ date/time choices in one go (candidates pick one; double-booking is blocked). */
@@ -972,12 +980,21 @@ export const hrRouter2 = createRouter({
         count: ids.length, ids, notifyNow: input.notifyNow, notifyLater: input.notifyLater,
       });
       const audience = await slotAudience(input.jobPostingId ?? null);
-      if (input.notifyNow) waitUntil(emailCandidatesSlotsOpen(input.jobPostingId ?? null, appUrl(ctx.req)).catch(() => 0));
+      let emailed = 0;
+      if (input.notifyNow) {
+        try {
+          emailed = await emailCandidatesSlotsOpen(input.jobPostingId ?? null, appUrl(ctx.req));
+        } catch (err) {
+          console.error("[createSlots] email failed", err);
+          waitUntil(emailCandidatesSlotsOpen(input.jobPostingId ?? null, appUrl(ctx.req)).catch(() => 0));
+        }
+      }
       return {
         ids,
         count: ids.length,
         readyNow: input.notifyNow ? audience.readyNow : 0,
         laterSaved: input.notifyLater,
+        emailed,
       };
     }),
 
@@ -1018,7 +1035,22 @@ export const hrRouter2 = createRouter({
         ids.push(Number(row.id));
       }
       await audit(sc.staff.fullName, "interview_slots_proposed", "applications", app.id, { count: ids.length });
-      return { ids };
+      // Always email this candidate — propose-times previously created slots with no notification.
+      let emailed = false;
+      try {
+        emailed = await emailProposedInterviewTimes(Number(app.id), appUrl(ctx.req), ids.length);
+      } catch (err) {
+        console.error("[proposeCandidateSlots] email failed", err);
+      }
+      await notifyRoles(["admin", "super_admin"], {
+        type: "hr",
+        title: "Interview times proposed",
+        body: emailed
+          ? `${ids.length} time(s) offered for application #${app.id} — candidate emailed.`
+          : `${ids.length} time(s) offered for application #${app.id} — email could not be sent; check Email outbox.`,
+        link: `/recruitment/pipeline/${app.id}`,
+      });
+      return { ids, emailed };
     }),
 
   /** Who a new slot would reach: candidates ready to book now, and those still on their pre-interview form. */

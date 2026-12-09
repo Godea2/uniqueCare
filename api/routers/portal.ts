@@ -162,21 +162,22 @@ export const portalRouter = createRouter({
         .eq("applicationId", app.id).eq("status", "booked").first<InterviewBookings>() ?? null;
       const slot = booking ? await db.from("interviewSlots").eq("id", booking.slotId).first<InterviewSlots>() : null;
       const formsComplete = ["pre_interview_forms_complete", "interview_booked", "interviewed", "approved", "compliance_docs_requested", "compliance_docs_complete", "offer_sent", "offer_accepted", "training_booked", "online_training_in_progress", "dbs_verified", "training_complete", "hired"].includes(app.stage);
+      const canSeeProposed = formsComplete || app.stage === "pre_interview_forms_sent" || app.stage === "shortlisted";
       const slotBookings = await db.from("interviewBookings").eq("status", "booked").many<InterviewBookings>();
       const myBookedSlotId = booking ? Number(booking.slotId) : null;
-      const allSlots = formsComplete
+      const allSlots = (formsComplete || canSeeProposed)
         ? await db.from("interviewSlots").order("startsAt", "asc").many<InterviewSlots>()
         : [];
       // Shared job pool only — private proposed times are returned separately.
       // Past and full slots are never returned to candidates.
-      const openSlots = allSlots.filter((s) => {
+      const openSlots = formsComplete ? allSlots.filter((s) => {
         if (!(s.applicationId == null || s.applicationId === undefined)) return false;
         if (!slotOpen(s, Number(job.id))) return false;
         if (!slotStartsInFuture(s.startsAt)) return false;
         const bookedCount = slotBookings.filter((b) => Number(b.slotId) === Number(s.id)).length;
         if (bookedCount >= slotCapacity(s) && Number(s.id) !== myBookedSlotId) return false;
         return true;
-      });
+      }) : [];
       const proposedRaw = allSlots.filter((s) =>
         Number(s.applicationId) === Number(app.id) && slotStartsInFuture(s.startsAt));
       const appBookings = await db.from("interviewBookings").eq("applicationId", app.id).many<InterviewBookings>();

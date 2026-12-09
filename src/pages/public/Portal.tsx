@@ -97,8 +97,8 @@ export default function Portal() {
           <PreInterviewForm token={token!} existing={(d.form?.data as Record<string, unknown>) ?? {}} submitted={!!d.form?.submittedAt} />
         )}
 
-        {["pre_interview_forms_complete", "interview_booked"].includes(stage) && (d.proposedSlots?.length ?? 0) > 0 && (
-          <ProposedTimesSection token={token!} slots={d.proposedSlots} booking={d.booking} />
+        {["pre_interview_forms_sent", "pre_interview_forms_complete", "interview_booked"].includes(stage) && (d.proposedSlots?.length ?? 0) > 0 && (
+          <ProposedTimesSection token={token!} slots={d.proposedSlots} booking={d.booking} formReady={["pre_interview_forms_complete", "interview_booked"].includes(stage)} />
         )}
 
         {["pre_interview_forms_complete", "interview_booked"].includes(stage) && (
@@ -252,7 +252,7 @@ function PreInterviewForm({ token, existing, submitted }: {
 }
 
 /* ── Interview times proposed for this candidate ── */
-function ProposedTimesSection({ token, slots, booking }: {
+function ProposedTimesSection({ token, slots, booking, formReady = true }: {
   token: string;
   slots: {
     id: number | bigint; startsAt: string | Date; endsAt: string | Date;
@@ -260,6 +260,7 @@ function ProposedTimesSection({ token, slots, booking }: {
     booking: { slotId: number | bigint; status: string } | null;
   }[];
   booking: { slotId: number | bigint } | null;
+  formReady?: boolean;
 }) {
   const utils = trpc.useUtils();
   const book = trpc.portal.bookSlot.useMutation({
@@ -276,6 +277,11 @@ function ProposedTimesSection({ token, slots, booking }: {
         We&apos;ve offered you the times below — choose the one that suits you best.
         {booking && " Need to change? Pick a different time and your current booking is released automatically."}
       </p>
+      {!formReady && (
+        <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          Finish your pre-interview form above first — then you can confirm one of these times.
+        </p>
+      )}
       <ul className="mt-3 space-y-2">
         {slots.map((s) => {
           const selected = s.booking?.status === "booked";
@@ -291,7 +297,7 @@ function ProposedTimesSection({ token, slots, booking }: {
                 {selected ? (
                   <Chip value="interview_booked" label="Selected" />
                 ) : (
-                  <Button size="sm" disabled={book.isPending}
+                  <Button size="sm" disabled={book.isPending || !formReady}
                     onClick={() => book.mutate({ token, slotId: Number(s.id) })}>
                     Choose this time
                   </Button>

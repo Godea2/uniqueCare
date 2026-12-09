@@ -994,7 +994,11 @@ function ProposeSlotsDialog({ open, onClose, applicationId, onDone }: {
   ]);
   const propose = trpc.hr2.proposeCandidateSlots.useMutation({
     onSuccess: (r) => {
-      toast.success(`${r.ids.length} time${r.ids.length === 1 ? "" : "s"} proposed — the candidate picks one in their portal`);
+      toast.success(
+        r.emailed
+          ? `${r.ids.length} time${r.ids.length === 1 ? "" : "s"} proposed — candidate emailed to book`
+          : `${r.ids.length} time${r.ids.length === 1 ? "" : "s"} proposed — email may be queued; check Email outbox if they do not receive it`,
+      );
       onDone();
       onClose();
     },
@@ -1012,7 +1016,7 @@ function ProposeSlotsDialog({ open, onClose, applicationId, onDone }: {
       <DialogContent>
         <DialogHeader><DialogTitle>Propose interview times</DialogTitle></DialogHeader>
         <p className="text-sm text-muted-foreground">
-          Offer specific times to this candidate — they pick one through their portal link. Each time becomes a private slot only they can book. Offering 3 or more gives them a real choice.
+          Offer specific times to this candidate. They are emailed a portal link and pick one time. Each time is a private slot only they can book. Offering 3 or more gives them a real choice.
         </p>
         <div className="mt-3 space-y-2.5">
           {rows.map((r, i) => (

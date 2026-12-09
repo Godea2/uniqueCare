@@ -111,7 +111,7 @@ async function loadParties(appId: number) {
 }
 
 export type CandidateEmailKind =
-  | "interview_invitation" | "interview_slots_open" | "interview_booked" | "compliance_requested" | "documents_received"
+  | "interview_invitation" | "interview_slots_open" | "interview_times_proposed" | "interview_booked" | "compliance_requested" | "documents_received"
   | "document_rejected" | "offer_sent" | "employment_contract_sent" | "training_invite" | "training_dates_open" | "training_booked"
   | "training_passed" | "training_failed"
   | "unsuccessful" | "hired";
@@ -138,6 +138,10 @@ export async function emailCandidate(
     interview_slots_open: {
       subject: `Book your interview for ${p.job.title}`,
       body: `${hi}\n\nThank you for completing your pre-interview form. Interview times for ${p.job.title} are now available.\n\nPlease choose a time that suits you in your candidate portal:\n${link}\n\n${sign}`,
+    },
+    interview_times_proposed: {
+      subject: `Interview times offered — ${p.job.title}`,
+      body: `${hi}\n\nWe have reserved interview time${extra?.note ? `s` : ""} for you for ${p.job.title}.${extra?.note ? `\n\n${extra.note}` : ""}\n\nPlease open your candidate portal to choose a time:\n${link}\n\n${sign}`,
     },
     interview_booked: {
       subject: `Your interview for ${p.job.title}`,
@@ -247,7 +251,7 @@ export async function slotAudience(jobPostingId: number | null) {
   };
 }
 
-/** At most one "interview times are open" email per application per day. */
+/** At most one "interview times are open" email per application per day (shared pool). */
 async function slotsEmailDue(appId: number) {
   const last = await db.from("emailOutbox")
     .eq("relatedType", "application").eq("relatedId", String(appId)).eq("kind", "interview_slots_open")
@@ -255,12 +259,24 @@ async function slotsEmailDue(appId: number) {
   return !last || new Date(last.createdAt).getTime() <= Date.now() - 86_400_000;
 }
 
-/** Tell candidates waiting to book that interview times are open. Returns how many were emailed. */
+function isSharedOpenSlot(s: InterviewSlots, jobId: number, booked: InterviewBookings[]) {
+  if (s.applicationId != null) return false; // private proposed times are not the shared pool
+  if (s.notifyNewCandidates === false) return false;
+  if (!slotOpenForJob(s, jobId)) return false;
+  const taken = booked.filter((b) => Number(b.slotId) === Number(s.id) && b.status === "booked").length;
+  return taken < (s.capacity ?? 1);
+}
+
+/** Tell candidates waiting to book that shared interview times are open. Returns how many were emailed. */
 export async function emailCandidatesSlotsOpen(jobPostingId: number | null, baseUrl: string) {
   const waiting = await db.from("applications").eq("stage", "pre_interview_forms_complete").many<Applications>();
+  const slots = await db.from("interviewSlots").many<InterviewSlots>();
+  const booked = await db.from("interviewBookings").eq("status", "booked").many<InterviewBookings>();
   let sent = 0;
   for (const app of waiting) {
     if (jobPostingId != null && Number(app.jobPostingId) !== jobPostingId) continue;
+    const hasOpen = slots.some((s) => isSharedOpenSlot(s, Number(app.jobPostingId), booked));
+    if (!hasOpen) continue;
     if (!(await slotsEmailDue(Number(app.id)))) continue;
     await emailCandidate(Number(app.id), "interview_slots_open", baseUrl);
     sent++;
@@ -269,18 +285,30 @@ export async function emailCandidatesSlotsOpen(jobPostingId: number | null, base
 }
 
 /**
- * A candidate has just become ready to book: email them if a slot they can book is open
+ * A candidate has just become ready to book: email them if a shared slot they can book is open
  * and that slot was set to tell candidates who become ready later.
  */
 export async function emailSlotsOpenIfAny(app: Applications, baseUrl: string) {
   const slots = await db.from("interviewSlots").many<InterviewSlots>();
   const booked = await db.from("interviewBookings").eq("status", "booked").many<InterviewBookings>();
-  const announce = slots.some((s) =>
-    s.notifyNewCandidates !== false &&
-    slotOpenForJob(s, Number(app.jobPostingId)) &&
-    booked.filter((b) => b.slotId === s.id).length < (s.capacity ?? 1));
+  const announce = slots.some((s) => isSharedOpenSlot(s, Number(app.jobPostingId), booked));
   if (!announce || !(await slotsEmailDue(Number(app.id)))) return false;
   await emailCandidate(Number(app.id), "interview_slots_open", baseUrl);
+  return true;
+}
+
+/**
+ * Email one candidate that private interview times were reserved for them.
+ * Always sends (not rate-limited) so propose-times never stays silent.
+ */
+export async function emailProposedInterviewTimes(appId: number, baseUrl: string, slotCount: number) {
+  const app = await db.from("applications").eq("id", appId).first<Applications>();
+  if (!app) return false;
+  const ready = ["pre_interview_forms_complete", "interview_booked"].includes(app.stage);
+  const note = ready
+    ? `${slotCount} time${slotCount === 1 ? "" : "s"} ${slotCount === 1 ? "is" : "are"} ready for you to choose.`
+    : `${slotCount} time${slotCount === 1 ? "" : "s"} ${slotCount === 1 ? "has" : "have"} been reserved. Please finish your pre-interview form in the portal, then choose a time.`;
+  await emailCandidate(appId, "interview_times_proposed", baseUrl, { note });
   return true;
 }
 

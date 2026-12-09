@@ -15,6 +15,7 @@ export const NON_EXPIRING_COMPLIANCE_KEYS = [
   "reference_1",
   "reference_2",
   "proof_of_address",
+  "proof_of_address_2",
   "health_declaration",
   "employment_history",
   "qualifications",
@@ -79,8 +80,13 @@ export const COMPLIANCE_OVERRIDES: Record<string, Override> = {
     inputKind: "text",
   },
   proof_of_address: {
-    label: "Proof of address (under 3 months old)",
-    guidance: "Utility Bill",
+    label: "Proof of address 1 (under 3 months old)",
+    guidance: "Utility bill, bank statement, HMRC letter/reference, or full UK driving licence. Must be under 3 months old (driving licence excepted).",
+    inputKind: "file",
+  },
+  proof_of_address_2: {
+    label: "Proof of address 2 (under 3 months old)",
+    guidance: "Utility bill, bank statement, HMRC letter/reference, or full UK driving licence. Must be under 3 months old (driving licence excepted). Use a different document from proof of address 1.",
     inputKind: "file",
   },
   driving_docs: {
