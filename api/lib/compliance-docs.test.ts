@@ -47,8 +47,9 @@ describe("compliance document form", () => {
     expect(resolveComplianceRequirement({ key: "right_to_work", label: "RTW" }).guidance).toBe("Enter Share Code");
   });
 
-  it("labels driving docs and two proof of address uploads", () => {
-    expect(resolveComplianceRequirement({ key: "driving_docs", label: "old" }).label).toBe("Driver's Licence");
+  it("labels full driving licence and two proof of address uploads", () => {
+    expect(resolveComplianceRequirement({ key: "driving_docs", label: "old" }).label).toBe("Full Driver's Licence");
+    expect(resolveComplianceRequirement({ key: "driving_docs", label: "old" }).guidance).toMatch(/provisional/i);
     expect(resolveComplianceRequirement({ key: "proof_of_address", label: "PoA" }).label).toBe("Proof of address 1 (under 3 months old)");
     expect(resolveComplianceRequirement({ key: "proof_of_address", label: "PoA" }).guidance).toMatch(/utility bill/i);
     expect(resolveComplianceRequirement({ key: "proof_of_address_2", label: "PoA2" }).label).toBe("Proof of address 2 (under 3 months old)");

@@ -81,17 +81,17 @@ export const COMPLIANCE_OVERRIDES: Record<string, Override> = {
   },
   proof_of_address: {
     label: "Proof of address 1 (under 3 months old)",
-    guidance: "Utility bill, bank statement, HMRC letter/reference, or full UK driving licence. Must be under 3 months old (driving licence excepted).",
+    guidance: "Select the document type, then upload. Accepted: Utility Bill, Bank Statement, HMRC Reference Document, or Full Driver's License. Must be under 3 months old (Full Driver's License excepted).",
     inputKind: "file",
   },
   proof_of_address_2: {
     label: "Proof of address 2 (under 3 months old)",
-    guidance: "Utility bill, bank statement, HMRC letter/reference, or full UK driving licence. Must be under 3 months old (driving licence excepted). Use a different document from proof of address 1.",
+    guidance: "Select the document type, then upload a different document from proof of address 1. Accepted: Utility Bill, Bank Statement, HMRC Reference Document, or Full Driver's License. Must be under 3 months old (Full Driver's License excepted).",
     inputKind: "file",
   },
   driving_docs: {
-    label: "Driver's Licence",
-    guidance: "Upload a clear photo or scan of your driver's licence (both sides if needed).",
+    label: "Full Driver's Licence",
+    guidance: "Upload a clear photo or scan of your Full UK driver's licence (both sides if needed). Provisional driver's licences are not accepted.",
     inputKind: "file",
   },
   signed_contract: {

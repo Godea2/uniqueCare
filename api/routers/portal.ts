@@ -20,6 +20,11 @@ import {
   isRemovedComplianceKey,
   resolveComplianceRequirement,
 } from "../lib/compliance-docs";
+import {
+  isProofOfAddressKey,
+  isProofOfAddressType,
+  validateFormReferees,
+} from "@contracts/compliance";
 import { recordTrainingOutcome } from "../lib/training-outcome";
 import { librarySendDownloadUrl, markSendViewed, respondToLibrarySend } from "../lib/offer-documents";
 import { DbError } from "../db";
@@ -143,12 +148,15 @@ async function afterDocSubmitted({ app, candidate, doc, baseUrl }: {
   return { ok: true, outstanding, allSent: outstanding === 0 };
 }
 
-async function recordUpload({ app, candidate, doc, fileName, key, baseUrl }: {
+async function recordUpload({ app, candidate, doc, fileName, key, baseUrl, textValue }: {
   app: Applications; candidate: Candidates; doc: ComplianceDocuments; fileName: string; key: string; baseUrl: string;
+  textValue?: string | null;
 }) {
-  await db.from("complianceDocuments").eq("id", doc.id).update({
+  const patch: Record<string, unknown> = {
     status: "uploaded", fileName, fileKey: key, rejectionReason: null,
-  });
+  };
+  if (textValue !== undefined) patch.textValue = textValue;
+  await db.from("complianceDocuments").eq("id", doc.id).update(patch);
   return afterDocSubmitted({ app, candidate, doc, baseUrl });
 }
 
@@ -239,6 +247,19 @@ export const portalRouter = createRouter({
       const { app } = await appByToken(input.token);
       if (!["pre_interview_forms_sent", "shortlisted"].includes(app.stage))
         throw new TRPCError({ code: "BAD_REQUEST", message: "The form is not open for this application." });
+      if (input.submit) {
+        const path = typeof input.data.refereePath === "string" ? input.data.refereePath : undefined;
+        const refErr = validateFormReferees(path, input.data.referees);
+        if (refErr) throw new TRPCError({ code: "BAD_REQUEST", message: refErr });
+        for (const key of ["fullAddress", "employmentHistory"] as const) {
+          if (!String(input.data[key] ?? "").trim()) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Please complete all required form fields." });
+          }
+        }
+        if (input.data.healthDeclaration !== true || input.data.dbsConsent !== true || input.data.fitnessDeclaration !== true) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Please confirm all declarations before submitting." });
+        }
+      }
       const existing = await db.from("preInterviewForms").eq("applicationId", app.id).first<PreInterviewForms>();
       const merged = { ...((existing?.data as object) ?? {}), ...input.data };
       if (existing) {
@@ -262,7 +283,8 @@ export const portalRouter = createRouter({
           body: `Application #${app.id} can now book an interview. Make sure there are open interview slots.`,
           link: `/recruitment/pipeline/${app.id}`,
         });
-        waitUntil(emailSlotsOpenIfAny({ ...app, stage: "pre_interview_forms_complete" }, appUrl(ctx.req)).catch(() => {}));
+        // Await so the slots email is queued before the serverless response ends.
+        await emailSlotsOpenIfAny({ ...app, stage: "pre_interview_forms_complete" }, appUrl(ctx.req)).catch(() => {});
       }
       return { ok: true };
     }),
@@ -368,11 +390,33 @@ export const portalRouter = createRouter({
     .input(z.object({
       token: z.string(), requirementKey: z.string().min(1).max(60),
       fileName: z.string().min(1).max(255), key: z.string().min(1).max(400),
+      /** PoA subtype, or "Full Driver's Licence" confirmation for driving_docs. */
+      documentType: z.string().trim().min(1).max(80).optional(),
+      confirmFullLicence: z.boolean().optional(),
     }))
     .mutation(async ({ input, ctx }) => {
       const { app, candidate, doc } = await docForUpload(input.token, input.requirementKey);
       if (!input.key.startsWith(`candidate-${candidate.id}/`) || input.key.includes("..")) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "That upload does not belong to this application." });
+      }
+      let textValue: string | null | undefined;
+      if (isProofOfAddressKey(input.requirementKey)) {
+        if (!input.documentType || !isProofOfAddressType(input.documentType)) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Please select the proof of address type (Utility Bill, Bank Statement, HMRC Reference Document, or Full Driver's License).",
+          });
+        }
+        textValue = input.documentType;
+      }
+      if (input.requirementKey === "driving_docs") {
+        if (input.confirmFullLicence !== true) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Please confirm this is a Full driver's licence. Provisional licences are not accepted.",
+          });
+        }
+        textValue = "Full Driver's Licence";
       }
       const stored = await inspectDocument(input.key);
       if (!stored) throw new TRPCError({ code: "BAD_REQUEST", message: "Your file did not reach us. Please try again." });
@@ -384,7 +428,10 @@ export const portalRouter = createRouter({
         await removeDocument(input.key);
         throw new TRPCError({ code: "BAD_REQUEST", message: WRONG_TYPE });
       }
-      return recordUpload({ app, candidate, doc, fileName: input.fileName, key: input.key, baseUrl: appUrl(ctx.req) });
+      return recordUpload({
+        app, candidate, doc, fileName: input.fileName, key: input.key,
+        baseUrl: appUrl(ctx.req), textValue,
+      });
     }),
 
   /** Text-field requirements (share code, bank details, references). */

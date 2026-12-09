@@ -7,6 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   CheckCircle2, Circle, Upload, PenLine, GraduationCap, CalendarDays, CalendarClock,
   AlertTriangle, Camera, ChevronDown, Clock, FileText, Lightbulb, Loader2, Lock, MapPin, PartyPopper, RefreshCw, ShieldCheck, UploadCloud, Video,
@@ -15,6 +17,16 @@ import {
 import { toast } from "sonner";
 import { shrinkImage } from "@/lib/shrink-image";
 import { MAX_DOCUMENT_BYTES, putFile } from "@/lib/upload-file";
+import {
+  emptyRefereesForPath,
+  PROOF_OF_ADDRESS_TYPES,
+  REFEREE_PATHS,
+  validateFormReferees,
+  type FormReferee,
+  type ProofOfAddressType,
+  type RefereePathId,
+  isProofOfAddressKey,
+} from "@contracts/compliance";
 
 const JOURNEY = [
   { key: "applied", label: "Application received" },
@@ -151,23 +163,90 @@ function Shell({ children }: { children: React.ReactNode }) {
 }
 
 /* ── Pre-interview form (Regulation 19 / Schedule 3) ── */
+function hydrateReferees(existing: Record<string, unknown>): {
+  refereePath: RefereePathId | "";
+  referees: FormReferee[];
+} {
+  const path = existing.refereePath;
+  if (path === "professional_character" || path === "character_only") {
+    const saved = Array.isArray(existing.referees) ? existing.referees as FormReferee[] : [];
+    const slots = emptyRefereesForPath(path);
+    return {
+      refereePath: path,
+      referees: slots.map((slot, i) => ({
+        ...slot,
+        name: String(saved[i]?.name ?? ""),
+        email: String(saved[i]?.email ?? ""),
+        relationship: String(saved[i]?.relationship ?? ""),
+      })),
+    };
+  }
+  // Legacy 2-referee drafts → start on professional+character path with what we have.
+  if (existing.referee1Name || existing.referee2Name) {
+    const refs = emptyRefereesForPath("professional_character");
+    refs[0] = {
+      ...refs[0],
+      name: String(existing.referee1Name ?? ""),
+      email: String(existing.referee1Email ?? ""),
+      relationship: String(existing.referee1Relationship ?? ""),
+    };
+    refs[1] = {
+      ...refs[1],
+      name: String(existing.referee2Name ?? ""),
+      email: String(existing.referee2Email ?? ""),
+      relationship: String(existing.referee2Relationship ?? ""),
+    };
+    return { refereePath: "professional_character", referees: refs };
+  }
+  return { refereePath: "", referees: [] };
+}
+
 function PreInterviewForm({ token, existing, submitted }: {
   token: string; existing: Record<string, unknown>; submitted: boolean;
 }) {
   const utils = trpc.useUtils();
+  const hydrated = hydrateReferees(existing);
   const [f, setF] = useState<Record<string, unknown>>({
     fullAddress: "", employmentHistory: "", gapsExplanation: "",
     qualifications: "", healthDeclaration: false, dbsConsent: false,
-    referee1Name: "", referee1Email: "", referee1Relationship: "", referee1Recent: true,
-    referee2Name: "", referee2Email: "", referee2Relationship: "", referee2Recent: false,
     criminalConvictions: "", fitnessDeclaration: false,
     ...existing,
+    refereePath: hydrated.refereePath,
+    referees: hydrated.referees,
   });
   const save = trpc.portal.saveForm.useMutation({
-    onSuccess: () => { utils.portal.get.invalidate({ token }); },
+    onSuccess: (_d, vars) => {
+      utils.portal.get.invalidate({ token });
+      if (vars.submit) toast.success("Form submitted — check your email for interview times if slots are open.");
+    },
     onError: (e) => toast.error(e.message),
   });
   const set = (k: string, v: unknown) => setF((s) => ({ ...s, [k]: v }));
+  const refereePath = (f.refereePath === "professional_character" || f.refereePath === "character_only")
+    ? f.refereePath as RefereePathId
+    : "";
+  const referees = (Array.isArray(f.referees) ? f.referees : []) as FormReferee[];
+
+  const setPath = (path: RefereePathId) => {
+    setF((s) => {
+      const prev = (Array.isArray(s.referees) ? s.referees : []) as FormReferee[];
+      const next = emptyRefereesForPath(path).map((slot, i) => ({
+        ...slot,
+        name: prev[i]?.type === slot.type ? String(prev[i]?.name ?? "") : "",
+        email: prev[i]?.type === slot.type ? String(prev[i]?.email ?? "") : "",
+        relationship: prev[i]?.type === slot.type ? String(prev[i]?.relationship ?? "") : "",
+      }));
+      return { ...s, refereePath: path, referees: next };
+    });
+  };
+
+  const setReferee = (index: number, patch: Partial<FormReferee>) => {
+    setF((s) => {
+      const list = [...((Array.isArray(s.referees) ? s.referees : []) as FormReferee[])];
+      list[index] = { ...list[index], ...patch };
+      return { ...s, referees: list };
+    });
+  };
 
   if (submitted) {
     return (
@@ -178,8 +257,9 @@ function PreInterviewForm({ token, existing, submitted }: {
     );
   }
 
-  const requiredOk = f.fullAddress && f.employmentHistory && f.referee1Name && f.referee1Email &&
-    f.referee2Name && f.referee2Email && f.healthDeclaration && f.dbsConsent && f.fitnessDeclaration;
+  const refsOk = validateFormReferees(refereePath || undefined, referees) === null;
+  const requiredOk = !!String(f.fullAddress ?? "").trim() && !!String(f.employmentHistory ?? "").trim()
+    && refsOk && f.healthDeclaration === true && f.dbsConsent === true && f.fitnessDeclaration === true;
 
   return (
     <section className="uc-card p-5">
@@ -211,20 +291,49 @@ function PreInterviewForm({ token, existing, submitted }: {
         </div>
 
         <fieldset className="rounded-lg border p-3 space-y-3" style={{ borderColor: "var(--line)" }}>
-          <legend className="px-1 text-xs font-semibold text-[--brand-900]">Referee 1 — most recent employer *</legend>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div><Label htmlFor="r1-n">Name *</Label><Input id="r1-n" value={String(f.referee1Name ?? "")} onChange={(e) => set("referee1Name", e.target.value)} /></div>
-            <div><Label htmlFor="r1-e">Email *</Label><Input id="r1-e" type="email" value={String(f.referee1Email ?? "")} onChange={(e) => set("referee1Email", e.target.value)} /></div>
-            <div><Label htmlFor="r1-r">Relationship</Label><Input id="r1-r" value={String(f.referee1Relationship ?? "")} onChange={(e) => set("referee1Relationship", e.target.value)} placeholder="Line manager" /></div>
-          </div>
-        </fieldset>
-        <fieldset className="rounded-lg border p-3 space-y-3" style={{ borderColor: "var(--line)" }}>
-          <legend className="px-1 text-xs font-semibold text-[--brand-900]">Referee 2 *</legend>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div><Label htmlFor="r2-n">Name *</Label><Input id="r2-n" value={String(f.referee2Name ?? "")} onChange={(e) => set("referee2Name", e.target.value)} /></div>
-            <div><Label htmlFor="r2-e">Email *</Label><Input id="r2-e" type="email" value={String(f.referee2Email ?? "")} onChange={(e) => set("referee2Email", e.target.value)} /></div>
-            <div><Label htmlFor="r2-r">Relationship</Label><Input id="r2-r" value={String(f.referee2Relationship ?? "")} onChange={(e) => set("referee2Relationship", e.target.value)} /></div>
-          </div>
+          <legend className="px-1 text-xs font-semibold text-[--brand-900]">References *</legend>
+          <p className="text-xs text-muted-foreground">Choose one option, then complete every referee for that option.</p>
+          <RadioGroup
+            value={refereePath}
+            onValueChange={(v) => setPath(v as RefereePathId)}
+            className="gap-2"
+          >
+            {(Object.values(REFEREE_PATHS)).map((opt) => (
+              <label
+                key={opt.id}
+                className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-sm ${refereePath === opt.id ? "border-[--brand-500] bg-[--brand-50]" : ""}`}
+                style={refereePath === opt.id ? undefined : { borderColor: "var(--line)" }}
+              >
+                <RadioGroupItem value={opt.id} id={`ref-path-${opt.id}`} className="mt-0.5" />
+                <span>{opt.label}</span>
+              </label>
+            ))}
+          </RadioGroup>
+
+          {refereePath && REFEREE_PATHS[refereePath].slots.map((slot, i) => (
+            <fieldset key={`${refereePath}-${i}`} className="rounded-lg border p-3 space-y-3" style={{ borderColor: "var(--line)" }}>
+              <legend className="px-1 text-xs font-semibold text-[--brand-900]">{slot.label} *</legend>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <Label htmlFor={`r${i}-n`}>Name *</Label>
+                  <Input id={`r${i}-n`} value={referees[i]?.name ?? ""} onChange={(e) => setReferee(i, { name: e.target.value })} />
+                </div>
+                <div>
+                  <Label htmlFor={`r${i}-e`}>Email *</Label>
+                  <Input id={`r${i}-e`} type="email" value={referees[i]?.email ?? ""} onChange={(e) => setReferee(i, { email: e.target.value })} />
+                </div>
+                <div>
+                  <Label htmlFor={`r${i}-r`}>Relationship</Label>
+                  <Input
+                    id={`r${i}-r`}
+                    value={referees[i]?.relationship ?? ""}
+                    onChange={(e) => setReferee(i, { relationship: e.target.value })}
+                    placeholder={slot.type === "professional" ? "Line manager" : "Friend / colleague"}
+                  />
+                </div>
+              </div>
+            </fieldset>
+          ))}
         </fieldset>
 
         <div className="space-y-2.5 rounded-lg bg-[--brand-50] border p-3" style={{ borderColor: "var(--line)" }}>
@@ -239,10 +348,21 @@ function PreInterviewForm({ token, existing, submitted }: {
             Save progress
           </Button>
           <Button disabled={!requiredOk || save.isPending}
-            onClick={() => save.mutate({ token, data: { ...f, referees: [
-              { name: f.referee1Name, email: f.referee1Email, relationship: f.referee1Relationship, mostRecent: true },
-              { name: f.referee2Name, email: f.referee2Email, relationship: f.referee2Relationship, mostRecent: false },
-            ] }, submit: true })}>
+            onClick={() => save.mutate({
+              token,
+              data: {
+                ...f,
+                refereePath,
+                referees: referees.map((r, i) => ({
+                  name: r.name.trim(),
+                  email: r.email.trim(),
+                  relationship: (r.relationship ?? "").trim(),
+                  type: REFEREE_PATHS[refereePath as RefereePathId].slots[i].type,
+                  mostRecent: REFEREE_PATHS[refereePath as RefereePathId].slots[i].mostRecent,
+                })),
+              },
+              submit: true,
+            })}>
             Submit form
           </Button>
         </div>
@@ -501,8 +621,20 @@ function DocsSection({ token, docs }: { token: string; docs: PortalDoc[] }) {
     onError: (e) => toast.error(e.message),
   });
 
-  const send = async (doc: PortalDoc, picked: File) => {
+  const send = async (
+    doc: PortalDoc,
+    picked: File,
+    opts?: { documentType?: ProofOfAddressType; confirmFullLicence?: boolean },
+  ) => {
     const key = doc.requirementKey;
+    if (isProofOfAddressKey(key) && !opts?.documentType) {
+      toast.error("Please select the document type before uploading.");
+      return;
+    }
+    if (key === "driving_docs" && opts?.confirmFullLicence !== true) {
+      toast.error("Please confirm this is a Full driver's licence (not provisional).");
+      return;
+    }
     const track = (patch: Partial<Uploading>) =>
       setBusy((s) => ({ ...s, [key]: { ...(s[key] ?? { name: picked.name, progress: 0, phase: "sending" }), ...patch } }));
     track({ name: picked.name, progress: 0, phase: "sending" });
@@ -515,7 +647,11 @@ function DocsSection({ token, docs }: { token: string; docs: PortalDoc[] }) {
       const target = await prepare.mutateAsync({ token, requirementKey: key, fileName: file.name, size: file.size });
       await putFile(target.uploadUrl, file, (progress) => track({ progress }));
       track({ phase: "checking", progress: 1 });
-      const res = await confirm.mutateAsync({ token, requirementKey: key, fileName: file.name, key: target.key });
+      const res = await confirm.mutateAsync({
+        token, requirementKey: key, fileName: file.name, key: target.key,
+        documentType: opts?.documentType,
+        confirmFullLicence: opts?.confirmFullLicence,
+      });
       await utils.portal.get.invalidate({ token });
       if (res.allSent) toast.success("That's everything. We've emailed you a confirmation and will start checking your documents.");
       else toast.success(`${doc.requirement?.label ?? "Document"} saved. ${res.outstanding} still to add.`);
@@ -608,7 +744,7 @@ function DocsSection({ token, docs }: { token: string; docs: PortalDoc[] }) {
             key={String(doc.id)}
             doc={doc}
             uploading={busy[doc.requirementKey]}
-            onFile={(f) => void send(doc, f)}
+            onFile={(file, opts) => void send(doc, file, opts)}
             onText={(text) => submitText.mutate({ token, requirementKey: doc.requirementKey, text })}
             textPending={submitText.isPending && submitText.variables?.requirementKey === doc.requirementKey}
           />
@@ -623,8 +759,10 @@ function DocsSection({ token, docs }: { token: string; docs: PortalDoc[] }) {
   );
 }
 
+type FileUploadOpts = { documentType?: ProofOfAddressType; confirmFullLicence?: boolean };
+
 function DocCard({ doc, uploading, onFile, onText, textPending }: {
-  doc: PortalDoc; uploading?: Uploading; onFile: (file: File) => void;
+  doc: PortalDoc; uploading?: Uploading; onFile: (file: File, opts?: FileUploadOpts) => void;
   onText: (text: string) => void; textPending?: boolean;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
@@ -632,13 +770,31 @@ function DocCard({ doc, uploading, onFile, onText, textPending }: {
   const [drag, setDrag] = useState(false);
   const [text, setText] = useState(doc.textValue ?? "");
   const [editingText, setEditingText] = useState(false);
+  const [poaType, setPoaType] = useState<ProofOfAddressType | "">("");
+  const [confirmFullLicence, setConfirmFullLicence] = useState(false);
   const state = docState(doc.status);
   const label = doc.requirement?.label ?? doc.requirementKey.replace(/_/g, " ");
   const isText = doc.requirement?.inputKind === "text";
+  const isPoa = isProofOfAddressKey(doc.requirementKey);
+  const isDriving = doc.requirementKey === "driving_docs";
   const needsInput = doc.status === "requested" || doc.status === "rejected";
   const canReplace = doc.status === "uploaded";
   const showTextForm = isText && (needsInput || editingText);
-  const pick = (files: FileList | null | undefined) => { const f = files?.[0]; if (f) onFile(f); };
+  const uploadReady = (!isPoa || !!poaType) && (!isDriving || confirmFullLicence);
+  const pick = (files: FileList | null | undefined) => {
+    const f = files?.[0];
+    if (!f) return;
+    if (!uploadReady) {
+      toast.error(isPoa
+        ? "Please select the document type before uploading."
+        : "Please confirm this is a Full driver's licence (not provisional).");
+      return;
+    }
+    onFile(f, {
+      documentType: isPoa && poaType ? poaType : undefined,
+      confirmFullLicence: isDriving ? confirmFullLicence : undefined,
+    });
+  };
   const rejectedHint = isText
     ? (doc.rejectionReason ? doc.rejectionReason : "Please check the details and submit again.")
     : (doc.rejectionReason ? doc.rejectionReason : "Please upload a clearer copy.");
@@ -708,12 +864,47 @@ function DocCard({ doc, uploading, onFile, onText, textPending }: {
           {doc.fileName && !needsInput && !uploading && (
             <div className="mt-3 flex items-center gap-2.5 rounded-xl bg-slate-50 px-3 py-2">
               <FileText className="h-4 w-4 shrink-0 text-slate-400" aria-hidden />
-              <span className="min-w-0 flex-1 truncate text-xs text-slate-700">{doc.fileName}</span>
+              <div className="min-w-0 flex-1">
+                <span className="block truncate text-xs text-slate-700">{doc.fileName}</span>
+                {doc.textValue && (
+                  <span className="mt-0.5 block text-[11px] text-muted-foreground">{doc.textValue}</span>
+                )}
+              </div>
               {canReplace && (
-                <button type="button" onClick={() => fileRef.current?.click()}
-                  className="inline-flex items-center gap-1 rounded-md text-xs font-medium text-[--brand-700] hover:text-[--brand-900]">
+                <button type="button" onClick={() => { setConfirmFullLicence(false); setPoaType(""); fileRef.current?.click(); }}
+                  className="inline-flex items-center gap-1 rounded-md text-xs font-medium text-[--brand-700] hover:text-[--brand-900]"
+                  disabled={isPoa || isDriving}>
                   <RefreshCw className="h-3 w-3" aria-hidden /> Replace
                 </button>
+              )}
+            </div>
+          )}
+
+          {canReplace && (isPoa || isDriving) && !uploading && (
+            <div className="mt-2 space-y-2">
+              {isPoa && (
+                <div>
+                  <Label className="text-xs">Document type for replacement *</Label>
+                  <Select value={poaType} onValueChange={(v) => setPoaType(v as ProofOfAddressType)}>
+                    <SelectTrigger className="mt-1 h-9"><SelectValue placeholder="Select type…" /></SelectTrigger>
+                    <SelectContent>
+                      {PROOF_OF_ADDRESS_TYPES.map((t) => (
+                        <SelectItem key={t} value={t}>{t}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              {isDriving && (
+                <label className="flex items-start gap-2 text-xs text-slate-700">
+                  <Checkbox checked={confirmFullLicence} onCheckedChange={(v) => setConfirmFullLicence(v === true)} />
+                  I confirm this is a Full driver&apos;s licence — provisional licences are not accepted.
+                </label>
+              )}
+              {uploadReady && (
+                <Button type="button" size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
+                  <RefreshCw className="mr-1.5 h-3 w-3" /> Choose replacement file
+                </Button>
               )}
             </div>
           )}
@@ -738,24 +929,54 @@ function DocCard({ doc, uploading, onFile, onText, textPending }: {
               </div>
             </div>
           ) : needsInput && (
-            <div
-              onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
-              onDragLeave={() => setDrag(false)}
-              onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files); }}
-              className={`mt-3 flex flex-col items-center gap-3 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors sm:flex-row sm:text-left ${drag ? "border-[--brand-500] bg-[--brand-50]" : "border-slate-200 bg-slate-50/60"}`}
-            >
-              <UploadCloud className="hidden h-7 w-7 shrink-0 text-[--brand-600] sm:block" aria-hidden />
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-slate-800">{doc.status === "rejected" ? "Upload a new copy" : "Add this document"}</p>
-                <p className="text-xs text-muted-foreground">Drop a file here, choose one, or take a photo</p>
-              </div>
-              <div className="flex w-full gap-2 sm:w-auto">
-                <Button type="button" size="sm" variant="outline" className="flex-1 sm:flex-none sm:hidden" onClick={() => cameraRef.current?.click()}>
-                  <Camera className="mr-1.5 h-4 w-4" /> Take a photo
-                </Button>
-                <Button type="button" size="sm" className="flex-1 sm:flex-none" onClick={() => fileRef.current?.click()}>
-                  <Upload className="mr-1.5 h-4 w-4" /> Choose file
-                </Button>
+            <div className="mt-3 space-y-3">
+              {isPoa && (
+                <div>
+                  <Label className="text-xs">Document type *</Label>
+                  <Select value={poaType} onValueChange={(v) => setPoaType(v as ProofOfAddressType)}>
+                    <SelectTrigger className="mt-1"><SelectValue placeholder="Select type…" /></SelectTrigger>
+                    <SelectContent>
+                      {PROOF_OF_ADDRESS_TYPES.map((t) => (
+                        <SelectItem key={t} value={t}>{t}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+              {isDriving && (
+                <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                  <Checkbox checked={confirmFullLicence} onCheckedChange={(v) => setConfirmFullLicence(v === true)} />
+                  <span>
+                    I confirm this is a <strong>Full</strong> driver&apos;s licence.
+                    Provisional driver&apos;s licences are not accepted.
+                  </span>
+                </label>
+              )}
+              <div
+                onDragOver={(e) => { e.preventDefault(); if (uploadReady) setDrag(true); }}
+                onDragLeave={() => setDrag(false)}
+                onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files); }}
+                className={`flex flex-col items-center gap-3 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors sm:flex-row sm:text-left ${drag ? "border-[--brand-500] bg-[--brand-50]" : "border-slate-200 bg-slate-50/60"} ${!uploadReady ? "opacity-60" : ""}`}
+              >
+                <UploadCloud className="hidden h-7 w-7 shrink-0 text-[--brand-600] sm:block" aria-hidden />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-slate-800">{doc.status === "rejected" ? "Upload a new copy" : "Add this document"}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {!uploadReady
+                      ? (isPoa ? "Select a document type first" : "Confirm Full licence first")
+                      : "Drop a file here, choose one, or take a photo"}
+                  </p>
+                </div>
+                <div className="flex w-full gap-2 sm:w-auto">
+                  <Button type="button" size="sm" variant="outline" className="flex-1 sm:flex-none sm:hidden" disabled={!uploadReady}
+                    onClick={() => cameraRef.current?.click()}>
+                    <Camera className="mr-1.5 h-4 w-4" /> Take a photo
+                  </Button>
+                  <Button type="button" size="sm" className="flex-1 sm:flex-none" disabled={!uploadReady}
+                    onClick={() => fileRef.current?.click()}>
+                    <Upload className="mr-1.5 h-4 w-4" /> Choose file
+                  </Button>
+                </div>
               </div>
             </div>
           )}

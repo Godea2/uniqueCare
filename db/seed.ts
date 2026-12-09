@@ -97,14 +97,14 @@ async function seed() {
     { key: "dbs_enhanced", label: "Enhanced DBS with adult barred list", months: 36 },
     { key: "right_to_work", label: "Right to work", months: null, guidance: "Enter Share Code", inputKind: "text" },
     { key: "photo_id", label: "Photo ID", months: null },
-    { key: "proof_of_address", label: "Proof of address 1 (under 3 months old)", months: null, guidance: "Utility bill, bank statement, HMRC letter/reference, or full UK driving licence. Must be under 3 months old (driving licence excepted)." },
-    { key: "proof_of_address_2", label: "Proof of address 2 (under 3 months old)", months: null, guidance: "Utility bill, bank statement, HMRC letter/reference, or full UK driving licence. Must be under 3 months old (driving licence excepted). Use a different document from proof of address 1." },
+    { key: "proof_of_address", label: "Proof of address 1 (under 3 months old)", months: null, guidance: "Select the document type, then upload. Accepted: Utility Bill, Bank Statement, HMRC Reference Document, or Full Driver's License. Must be under 3 months old (Full Driver's License excepted)." },
+    { key: "proof_of_address_2", label: "Proof of address 2 (under 3 months old)", months: null, guidance: "Select the document type, then upload a different document from proof of address 1. Accepted: Utility Bill, Bank Statement, HMRC Reference Document, or Full Driver's License. Must be under 3 months old (Full Driver's License excepted)." },
     { key: "reference_1", label: "Reference 1", months: null, guidance: "Enter the name, organisation, email and phone number for your most recent care employer.", inputKind: "text" },
     { key: "reference_2", label: "Reference 2", months: null, guidance: "Enter the name, organisation, email and phone number for your second referee.", inputKind: "text" },
     { key: "health_declaration", label: "Health declaration", months: null, required: false },
     { key: "signed_contract", label: "Signed contract", months: null },
     { key: "bank_details", label: "Bank details for payroll", months: null, guidance: "Enter your bank account details for payroll (account name, sort code, and account number).", inputKind: "text" },
-    { key: "driving_docs", label: "Driver's Licence", months: null, guidance: "Upload a clear photo or scan of your driver's licence (both sides if needed).", required: false },
+    { key: "driving_docs", label: "Full Driver's Licence", months: null, guidance: "Upload a clear photo or scan of your Full UK driver's licence (both sides if needed). Provisional driver's licences are not accepted.", required: false },
   ];
   for (const req of complianceReqs) {
     const [row] = await db.from("complianceRequirements").insert<{ id: number }>({
@@ -480,9 +480,11 @@ async function seed() {
           addressHistory: [{ from: "2021-01", to: "present", address: "12 Example Street, Birmingham" }],
           employmentHistory: [{ employer: "CareHome Ltd", role: "Care Assistant", from: "2022-03", to: "2025-08" }],
           dbs: { certificateNo: `001${ri(100000000, 999999999)}`, issueDate: "2025-02-10", updateService: true },
+          refereePath: "professional_character",
           referees: [
-            { name: "Sam Ollerenshaw", email: "sam@carehome.example", relationship: "Manager", mostRecent: true },
-            { name: "June Pike", email: "june@agency.example", relationship: "Coordinator", mostRecent: false },
+            { name: "Sam Ollerenshaw", email: "sam@carehome.example", relationship: "Manager", type: "professional", mostRecent: true },
+            { name: "June Pike", email: "june@agency.example", relationship: "Coordinator", type: "professional", mostRecent: false },
+            { name: "Pat Rivers", email: "pat@example.com", relationship: "Friend", type: "character", mostRecent: false },
           ],
           healthDeclaration: { fit: true },
         },

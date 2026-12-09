@@ -777,7 +777,7 @@ export const hrRouter = createRouter({
       }
       if (input.to === "pre_interview_forms_complete") {
         const moved = await db.from("applications").eq("id", input.applicationId).first<Applications>();
-        if (moved) waitUntil(emailSlotsOpenIfAny(moved, base).catch(() => {}));
+        if (moved) await emailSlotsOpenIfAny(moved, base).catch(() => {});
       }
       return { ok: true };
     }),

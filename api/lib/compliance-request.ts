@@ -106,13 +106,20 @@ export async function requestComplianceForApplication(opts: {
   await cancelOpenDocs(app.candidateId, cancelKeys);
 
   const form = await db.from("preInterviewForms").eq("applicationId", app.id).first<PreInterviewForms>();
-  const formRefs = ((form?.data as { referees?: { name: string; email: string; relationship: string; mostRecent: boolean }[] })?.referees) ?? [];
+  const formRefs = ((form?.data as {
+    referees?: {
+      name: string; email: string; relationship?: string;
+      type?: "professional" | "character"; mostRecent?: boolean;
+    }[];
+  })?.referees) ?? [];
   for (const ref of formRefs) {
     const has = await db.from("references").eq("applicationId", app.id).eq("refereeEmail", ref.email).first<References>();
     if (!has) {
+      const typeLabel = ref.type === "character" ? "Character" : ref.type === "professional" ? "Professional" : null;
+      const relationship = [typeLabel, ref.relationship?.trim()].filter(Boolean).join(" — ") || typeLabel;
       await db.from("references").insert({
         applicationId: app.id, refereeName: ref.name, refereeEmail: ref.email,
-        relationship: ref.relationship, isMostRecentEmployer: ref.mostRecent, token: token(),
+        relationship, isMostRecentEmployer: !!ref.mostRecent, token: token(),
       });
     }
   }
