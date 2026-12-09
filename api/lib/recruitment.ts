@@ -123,9 +123,9 @@ export async function emailCandidate(
     when?: string; where?: string; note?: string;
     attachment?: { filename: string; content: Uint8Array; contentType: string };
   },
-) {
+): Promise<{ delivered: boolean; error?: string; skipped?: boolean }> {
   const p = await loadParties(appId);
-  if (!p) return;
+  if (!p) return { delivered: false, skipped: true, error: "Candidate or job missing (no email sent)." };
   const org = await orgProfile();
   const link = portalUrl(baseUrl, p.app.portalToken);
   const sign = org.signOff;
@@ -216,7 +216,7 @@ export async function emailCandidate(
       }
     }
   }
-  await sendEmail({
+  return sendEmail({
     to: p.cand.email, subject: msg.subject, body: msg.body, kind,
     relatedType: "application", relatedId: appId, attachments,
   });
@@ -318,7 +318,11 @@ export async function inviteToInterviewStage(appId: number, actor: string, baseU
   if (!hasForm) await db.from("preInterviewForms").insert({ applicationId: appId, data: {} });
   const app = await db.from("applications").eq("id", appId).first<Applications>();
   if (app?.stage === "shortlisted") await pushStage(appId, "pre_interview_forms_sent", actor);
-  await emailCandidate(appId, "interview_invitation", baseUrl);
+  const mail = await emailCandidate(appId, "interview_invitation", baseUrl);
+  return {
+    ...mail,
+    portalPath: app?.portalToken ? `/portal/${app.portalToken}` : null,
+  };
 }
 
 // ── Screening ──

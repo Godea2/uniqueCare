@@ -61,15 +61,29 @@ export default function CandidateDetail() {
     },
   });
   const move = trpc.hr.moveStage.useMutation({
-    onSuccess: (_d, vars) => {
+    onSuccess: (d, vars) => {
       inv();
       utils.hr.pipeline.invalidate();
+      if (d.inviteEmail && !d.inviteEmail.delivered) {
+        toast.error(
+          d.inviteEmail.error
+            ? `Stage updated, but invite email failed: ${d.inviteEmail.error}`
+            : "Stage updated, but the invite email was queued — check Settings → Email outbox.",
+        );
+        return;
+      }
       toast.success(
         vars.to === "approved"
           ? "Approved — compliance documents requested and emailed to the candidate"
-          : "Stage updated",
+          : vars.to === "shortlisted" || vars.to === "pre_interview_forms_sent"
+            ? "Stage updated — invite email sent"
+            : "Stage updated",
       );
     },
+    onError: (e) => toast.error(e.message),
+  });
+  const resendInvite = trpc.hr.resendInterviewInvite.useMutation({
+    onSuccess: () => { inv(); toast.success("Interview invite emailed again"); },
     onError: (e) => toast.error(e.message),
   });
   const requestDocs = trpc.hr2.requestComplianceDocs.useMutation({
@@ -143,6 +157,33 @@ export default function CandidateDetail() {
                   Shortlist
                 </Button>
               </>
+            )}
+            {["shortlisted", "pre_interview_forms_sent", "pre_interview_forms_complete", "interview_booked"].includes(stage) && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={resendInvite.isPending}
+                onClick={() => resendInvite.mutate({ applicationId: app.id })}
+              >
+                {resendInvite.isPending ? "Sending…" : "Resend form / interview invite"}
+              </Button>
+            )}
+            {app.portalToken && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  const link = `${window.location.origin}/portal/${app.portalToken}`;
+                  try {
+                    await navigator.clipboard.writeText(link);
+                    toast.success("Portal link copied");
+                  } catch {
+                    toast.message(link);
+                  }
+                }}
+              >
+                Copy portal link
+              </Button>
             )}
             {stage === "interviewed" && (
               <Button size="sm" onClick={() => move.mutate({ applicationId: app.id, to: "approved" })}>

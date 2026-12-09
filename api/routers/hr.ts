@@ -755,8 +755,9 @@ export const hrRouter = createRouter({
       }
       await pushStage(input.applicationId, input.to, sc.staff.fullName, input.reason, input.override);
       const base = appUrl(ctx.req);
+      let inviteEmail: { delivered: boolean; error?: string; portalPath?: string | null } | undefined;
       if (input.to === "shortlisted" || input.to === "pre_interview_forms_sent") {
-        await inviteToInterviewStage(input.applicationId, "System (automation)", base);
+        inviteEmail = await inviteToInterviewStage(input.applicationId, "System (automation)", base);
       }
       // Approve after interview → automatically request compliance docs + email candidate.
       // Offer letter is NOT sent here — it fires when every required doc is verified.
@@ -779,7 +780,43 @@ export const hrRouter = createRouter({
         const moved = await db.from("applications").eq("id", input.applicationId).first<Applications>();
         if (moved) await emailSlotsOpenIfAny(moved, base).catch(() => {});
       }
-      return { ok: true };
+      return {
+        ok: true as const,
+        inviteEmail: inviteEmail
+          ? {
+              delivered: inviteEmail.delivered,
+              error: inviteEmail.error,
+              portalPath: inviteEmail.portalPath ?? null,
+            }
+          : undefined,
+      };
+    }),
+
+  /** Re-send the pre-interview form / book-interview portal email. */
+  resendInterviewInvite: authedQuery
+    .input(z.object({ applicationId: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      const app = await db.from("applications").eq("id", input.applicationId).first<Applications>();
+      if (!app) throw new TRPCError({ code: "NOT_FOUND", message: "Application not found." });
+      const allowed = ["shortlisted", "pre_interview_forms_sent", "pre_interview_forms_complete", "interview_booked"];
+      if (!allowed.includes(app.stage)) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Interview invite can only be resent while the candidate is in the form / interview booking stages.",
+        });
+      }
+      const result = await inviteToInterviewStage(input.applicationId, sc.staff.fullName, appUrl(ctx.req));
+      if (!result.delivered) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: result.error
+            ? `Invite saved to outbox but not delivered: ${result.error}. Fix SMTP (outbound is likely disabled on the mailbox), then retry from Settings → Email outbox.`
+            : "Invite was queued but not delivered. Check Settings → Email outbox and SMTP.",
+        });
+      }
+      return { ok: true as const, portalPath: result.portalPath };
     }),
 
   /** AI: suggest weighted screening requirements from the job description (admin reviews before Live). */
