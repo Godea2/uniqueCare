@@ -120,7 +120,7 @@ export type CandidateEmailKind =
 export async function emailCandidate(
   appId: number, kind: CandidateEmailKind, baseUrl: string,
   extra?: {
-    when?: string; where?: string; note?: string;
+    when?: string; where?: string; note?: string; interviewLink?: string;
     attachment?: { filename: string; content: Uint8Array; contentType: string };
   },
 ): Promise<{ delivered: boolean; error?: string; skipped?: boolean }> {
@@ -145,7 +145,7 @@ export async function emailCandidate(
     },
     interview_booked: {
       subject: `Your interview for ${p.job.title}`,
-      body: `${hi}\n\nYour interview is booked${extra?.when ? ` for ${extra.when}` : ""}.${extra?.where ? `\n\nWhere: ${extra.where}` : ""}\n\nYou can see the details or change your booking in your candidate portal:\n${link}\n\n${sign}`,
+      body: `${hi}\n\nYour interview is booked${extra?.when ? ` for ${extra.when}` : ""}.${extra?.where ? `\n\nWhere: ${extra.where}` : ""}${extra?.interviewLink ? `\n\nInterview link:\n${extra.interviewLink}` : ""}\n\nYou can see the details or change your booking in your candidate portal:\n${link}\n\n${sign}`,
     },
     compliance_requested: {
       subject: `Documents needed for ${p.job.title}`,
@@ -312,16 +312,36 @@ export async function emailProposedInterviewTimes(appId: number, baseUrl: string
   return true;
 }
 
-/** Shortlisted → pre-interview form opened in the portal and the candidate invited. */
-export async function inviteToInterviewStage(appId: number, actor: string, baseUrl: string) {
+/** True when this application has not yet been sent a pre-interview invitation. */
+async function interviewInviteDue(appId: number) {
+  const last = await db.from("emailOutbox")
+    .eq("relatedType", "application").eq("relatedId", String(appId)).eq("kind", "interview_invitation")
+    .order("id", "desc").first<EmailOutbox>();
+  return !last;
+}
+
+/**
+ * Shortlisted (Screened in) → pre-interview form opened in the portal and the candidate invited.
+ * Sends the invitation once per application unless `force` is set (manual resend).
+ */
+export async function inviteToInterviewStage(
+  appId: number,
+  actor: string,
+  baseUrl: string,
+  opts?: { force?: boolean },
+) {
   const hasForm = await db.from("preInterviewForms").eq("applicationId", appId).first<PreInterviewForms>();
   if (!hasForm) await db.from("preInterviewForms").insert({ applicationId: appId, data: {} });
   const app = await db.from("applications").eq("id", appId).first<Applications>();
   if (app?.stage === "shortlisted") await pushStage(appId, "pre_interview_forms_sent", actor);
+  const portalPath = app?.portalToken ? `/portal/${app.portalToken}` : null;
+  if (!opts?.force && !(await interviewInviteDue(appId))) {
+    return { delivered: true, skipped: true as const, portalPath };
+  }
   const mail = await emailCandidate(appId, "interview_invitation", baseUrl);
   return {
     ...mail,
-    portalPath: app?.portalToken ? `/portal/${app.portalToken}` : null,
+    portalPath,
   };
 }
 

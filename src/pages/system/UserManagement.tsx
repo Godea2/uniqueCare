@@ -11,7 +11,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { STAFF_ROLES, type StaffRole } from "@db/schema";
-import { Check, Copy, KeyRound, Loader2, Plus, UserPlus } from "lucide-react";
+import { Check, Copy, Eye, KeyRound, Loader2, Plus, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 
 const ROLE_LABELS: Record<StaffRole, string> = {
@@ -57,10 +57,12 @@ export default function UserManagement() {
   const utils = trpc.useUtils();
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<AccountRow | null>(null);
+  const [viewingId, setViewingId] = useState<number | null>(null);
   const [q, setQ] = useState("");
 
   const actorRole = (meQ.data?.homeRole ?? meQ.data?.role) as StaffRole | undefined;
   const canAssignRm = actorRole === "super_admin";
+  const canViewFullDetail = actorRole === "super_admin";
 
   const rows = useMemo(() => {
     const all = (listQ.data ?? []) as AccountRow[];
@@ -122,7 +124,14 @@ export default function UserManagement() {
                   <Chip value={r.status} label={STATUS_LABELS[r.status] ?? r.status} />
                 </td>
                 <td className="px-4 py-3 text-right">
-                  <Button size="sm" variant="outline" onClick={() => setEditing(r)}>Manage</Button>
+                  <div className="inline-flex flex-wrap justify-end gap-1.5">
+                    {canViewFullDetail && (
+                      <Button size="sm" variant="outline" onClick={() => setViewingId(r.id)}>
+                        <Eye className="mr-1 h-3.5 w-3.5" /> Details
+                      </Button>
+                    )}
+                    <Button size="sm" variant="outline" onClick={() => setEditing(r)}>Manage</Button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -156,7 +165,85 @@ export default function UserManagement() {
           onDone={() => { utils.core.userAccounts.invalidate(); setEditing(null); }}
         />
       )}
+      {viewingId != null && (
+        <UserDetailDialog
+          id={viewingId}
+          onClose={() => setViewingId(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function detailValue(v: unknown): string {
+  if (v == null || v === "") return "—";
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  if (Array.isArray(v)) return v.length ? v.map(String).join(", ") : "—";
+  if (typeof v === "object") {
+    try { return JSON.stringify(v); } catch { return String(v); }
+  }
+  return String(v);
+}
+
+function UserDetailDialog({ id, onClose }: { id: number; onClose: () => void }) {
+  const detailQ = trpc.core.userAccountDetail.useQuery({ id });
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>
+            {detailQ.data?.fullName ?? "User details"}
+          </DialogTitle>
+        </DialogHeader>
+        {detailQ.isLoading && (
+          <p className="text-sm text-muted-foreground py-6 text-center">Loading…</p>
+        )}
+        {detailQ.error && (
+          <p className="text-sm text-rose-700 py-4">{detailQ.error.message}</p>
+        )}
+        {detailQ.data && (
+          <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-sm">
+            {([
+              ["Full name", detailQ.data.fullName],
+              ["Email", detailQ.data.email],
+              ["Phone", detailQ.data.phone],
+              ["Role", ROLE_LABELS[detailQ.data.role] ?? detailQ.data.role],
+              ["Status", STATUS_LABELS[detailQ.data.status] ?? detailQ.data.status],
+              ["Job title", detailQ.data.jobTitle],
+              ["Employee no.", detailQ.data.employeeNo],
+              ["Start date", detailQ.data.startDate],
+              ["Employment type", detailQ.data.employmentType],
+              ["Contracted hours", detailQ.data.contractedHours],
+              ["Max weekly hours", detailQ.data.maxWeeklyHours],
+              ["Hourly rate", detailQ.data.hourlyRate],
+              ["Home postcode", detailQ.data.homePostcode],
+              ["Drives", detailQ.data.drives],
+              ["Has vehicle", detailQ.data.hasVehicle],
+              ["Gender", detailQ.data.gender],
+              ["Languages", detailQ.data.languages],
+              ["Skills", detailQ.data.skills],
+              ["WTD opt-out", detailQ.data.wtdOptOut],
+              ["Student", detailQ.data.isStudent],
+              ["Work pattern", detailQ.data.workPattern],
+              ["Fixed day off", detailQ.data.fixedDayOff],
+              ["Flexible day off", detailQ.data.flexibleDayOff],
+              ["Can invite users", detailQ.data.canInviteUsers],
+              ["Created", detailQ.data.createdAt],
+              ["Updated", detailQ.data.updatedAt],
+            ] as const).map(([label, value]) => (
+              <div key={label} className="rounded-lg border px-3 py-2" style={{ borderColor: "var(--line)" }}>
+                <dt className="text-[11px] text-muted-foreground">{label}</dt>
+                <dd className="mt-0.5 break-words font-medium text-[--brand-900]">{detailValue(value)}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        <DialogFooter>
+          <Button onClick={onClose}>Close</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

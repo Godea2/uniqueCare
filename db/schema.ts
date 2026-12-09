@@ -600,6 +600,8 @@ export interface OutgoingDocuments {
   relatedId: number | null;
   issuedAt: string;
   issuedBy: string | null;
+  /** Optional expiry — migration 0028. */
+  expiresAt?: string | null;
   createdAt: string;
 }
 

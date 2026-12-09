@@ -81,6 +81,56 @@ export const coreRouter = createRouter({
   }),
 
   /**
+   * Full staff profile detail for Registered Manager (super_admin) only.
+   * Omits credentials / auth tokens — never returns passwords.
+   */
+  userAccountDetail: authedQuery
+    .input(z.object({ id: z.number() }))
+    .query(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      const realRole = (sc.staff.homeRole ?? sc.staff.role) as StaffRole;
+      if (realRole !== "super_admin") {
+        throw new TRPCError({ code: "FORBIDDEN", message: "Only a Registered Manager can view full user details." });
+      }
+      const s = await db.from("staffProfiles").eq("id", input.id).isNull("deletedAt").first<StaffProfiles>();
+      if (!s) throw new TRPCError({ code: "NOT_FOUND", message: "Account not found." });
+      return {
+        id: Number(s.id),
+        fullName: s.fullName,
+        email: s.email,
+        phone: s.phone,
+        role: (s.homeRole ?? s.role) as StaffRole,
+        homeRole: s.homeRole,
+        activeRole: s.role,
+        status: s.status,
+        jobTitle: s.jobTitle,
+        employeeNo: s.employeeNo,
+        startDate: s.startDate,
+        employmentType: s.employmentType,
+        contractedHours: s.contractedHours,
+        maxWeeklyHours: s.maxWeeklyHours,
+        hourlyRate: s.hourlyRate,
+        homePostcode: s.homePostcode,
+        lat: s.lat,
+        lng: s.lng,
+        drives: s.drives,
+        hasVehicle: s.hasVehicle,
+        gender: s.gender,
+        languages: s.languages,
+        skills: s.skills,
+        wtdOptOut: s.wtdOptOut,
+        isStudent: s.isStudent,
+        workPattern: s.workPattern,
+        fixedDayOff: s.fixedDayOff,
+        flexibleDayOff: s.flexibleDayOff,
+        canInviteUsers: !!s.canInviteUsers || (s.homeRole ?? s.role) === "super_admin",
+        avatarColor: s.avatarColor,
+        createdAt: s.createdAt,
+        updatedAt: s.updatedAt,
+      };
+    }),
+
+  /**
    * Create a staff login with email + password (no invite email).
    * Auth user is email-confirmed immediately; staff_profiles is active and linked.
    */

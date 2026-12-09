@@ -808,7 +808,7 @@ export const hrRouter = createRouter({
           message: "Interview invite can only be resent while the candidate is in the form / interview booking stages.",
         });
       }
-      const result = await inviteToInterviewStage(input.applicationId, sc.staff.fullName, appUrl(ctx.req));
+      const result = await inviteToInterviewStage(input.applicationId, sc.staff.fullName, appUrl(ctx.req), { force: true });
       if (!result.delivered) {
         throw new TRPCError({
           code: "INTERNAL_SERVER_ERROR",
@@ -1033,6 +1033,46 @@ export const hrRouter2 = createRouter({
         readyNow: input.notifyNow ? audience.readyNow : 0,
         laterSaved: input.notifyLater,
         emailed,
+      };
+    }),
+
+  /**
+   * Delete past interview slots explicitly selected by staff.
+   * Cancels any leftover bookings first so candidate application rows stay intact.
+   */
+  deleteSlots: authedQuery
+    .input(z.object({
+      ids: z.array(z.number().int().positive()).min(1).max(50),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      requireRole(sc, "super_admin", "admin");
+      const uniqueIds = [...new Set(input.ids)];
+      const slots = await db.from("interviewSlots").in("id", uniqueIds).many<InterviewSlots>();
+      if (slots.length === 0) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "No matching interview slots found." });
+      }
+      const future = slots.filter((s) => slotStartsInFuture(s.startsAt));
+      if (future.length) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Only past slots can be deleted. Deselect any future times and try again.",
+        });
+      }
+      const bookings = await db.from("interviewBookings").in("slotId", uniqueIds).many<InterviewBookings>();
+      const activeBookings = bookings.filter((b) => b.status === "booked");
+      if (bookings.length) {
+        await db.from("interviewBookings").in("slotId", uniqueIds).delete();
+      }
+      await db.from("interviewSlots").in("id", uniqueIds).delete();
+      await audit(sc.staff.fullName, "interview_slots_deleted", "interview_slots", undefined, {
+        ids: uniqueIds,
+        count: slots.length,
+        cancelledBookings: activeBookings.length,
+      });
+      return {
+        deleted: slots.length,
+        cancelledBookings: activeBookings.length,
       };
     }),
 
@@ -2384,6 +2424,36 @@ export const hrRouter2 = createRouter({
       if (!doc?.fileKey) throw new TRPCError({ code: "NOT_FOUND", message: "Document not found." });
       await audit(sc.staff.fullName, "outgoing_document_downloaded", "outgoing_documents", doc.id, { kind: doc.kind });
       return { url: await outgoingDocumentUrl(doc.fileKey), fileName: doc.fileName };
+    }),
+
+  /** Registered Manager only — set / clear expiry on an issued outgoing document. */
+  updateOutgoingDocumentExpiry: authedQuery
+    .input(z.object({
+      id: z.number(),
+      expiresAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const sc = await getStaff(ctx);
+      const realRole = (sc.staff.homeRole ?? sc.staff.role) as string;
+      if (realRole !== "super_admin") {
+        throw new TRPCError({ code: "FORBIDDEN", message: "Only a Registered Manager can update outgoing document expiry dates." });
+      }
+      const doc = await db.from("outgoingDocuments").eq("id", input.id).first<OutgoingDocuments>();
+      if (!doc) throw new TRPCError({ code: "NOT_FOUND", message: "Document not found." });
+      try {
+        await db.from("outgoingDocuments").eq("id", doc.id).update({ expiresAt: input.expiresAt });
+      } catch {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Run the 0028 SQL in Supabase to enable outgoing document expiry dates.",
+        });
+      }
+      await audit(sc.staff.fullName, "outgoing_document_expiry_updated", "outgoing_documents", doc.id, {
+        previousExpiresAt: doc.expiresAt ?? null,
+        expiresAt: input.expiresAt,
+        kind: doc.kind,
+      });
+      return { ok: true as const, id: Number(doc.id), expiresAt: input.expiresAt };
     }),
 });
 

@@ -582,6 +582,7 @@ export const COLUMN_MAP: Record<TableKey, Record<string, string>> = {
     relatedId: "related_id",
     issuedAt: "issued_at",
     issuedBy: "issued_by",
+    expiresAt: "expires_at",
     createdAt: "created_at",
   },
   planReviews: {

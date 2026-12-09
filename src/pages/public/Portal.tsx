@@ -384,7 +384,14 @@ function ProposedTimesSection({ token, slots, booking, formReady = true }: {
 }) {
   const utils = trpc.useUtils();
   const book = trpc.portal.bookSlot.useMutation({
-    onSuccess: () => { utils.portal.get.invalidate({ token }); toast.success("Interview time confirmed"); },
+    onSuccess: (res) => {
+      utils.portal.get.invalidate({ token });
+      toast.success(
+        res.confirmationEmailSkipped
+          ? "Interview time confirmed. Your confirmation email will follow once the meeting link is added."
+          : "Interview time confirmed — check your email for the join link.",
+      );
+    },
     onError: (e) => toast.error(e.message),
   });
 
@@ -455,10 +462,14 @@ function BookingSection({ token, slots, booking, slot }: {
   const confirmedId = booking ? Number(booking.slotId) : null;
   const [pickedId, setPickedId] = useState<number | null>(null);
   const book = trpc.portal.bookSlot.useMutation({
-    onSuccess: () => {
+    onSuccess: (res) => {
       setPickedId(null);
       utils.portal.get.invalidate({ token });
-      toast.success("Interview confirmed — see you then!");
+      toast.success(
+        res.confirmationEmailSkipped
+          ? "Interview confirmed. Your confirmation email will follow once the meeting link is added."
+          : "Interview confirmed — check your email for the join link.",
+      );
     },
     onError: (e) => toast.error(e.message),
   });
@@ -549,8 +560,8 @@ function BookingSection({ token, slots, booking, slot }: {
       </div>
 
       {slots.length === 0 && !booking && (
-        <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-          No interview slots are currently available. Please check back soon.
+        <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm leading-relaxed text-amber-950">
+          No future interview slots are available right now. We&apos;ll email you as soon as new times open — you can also check back here later.
         </p>
       )}
 

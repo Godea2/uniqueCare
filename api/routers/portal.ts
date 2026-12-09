@@ -349,14 +349,33 @@ export const portalRouter = createRouter({
       const when = new Date(slot.startsAt).toLocaleString("en-GB", {
         timeZone: "Europe/London", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit",
       });
-      await emailCandidate(Number(app.id), "interview_booked", appUrl(ctx.req), {
-        when, where: slot.teamsMeetingUrl ? `${slot.locationText ?? "Video interview"} — ${slot.teamsMeetingUrl}` : slot.locationText ?? undefined,
-      });
-      await notifyRoles(["admin", "super_admin"], {
-        type: "hr", title: `Interview booked — ${candidate.firstName} ${candidate.lastName}`,
-        body: `${job.title}, ${when}.`, link: `/recruitment/pipeline/${app.id}`,
-      });
-      return { ok: true, teamsMeetingUrl: slot.teamsMeetingUrl };
+      const interviewLink = slot.teamsMeetingUrl?.trim() || null;
+      let confirmationEmailSkipped = false;
+      if (!interviewLink) {
+        // Do not invent a link or send a confirmation with a blank placeholder.
+        confirmationEmailSkipped = true;
+        await notifyRoles(["admin", "super_admin"], {
+          type: "hr",
+          title: `Interview booked — missing meeting link`,
+          body: `${candidate.firstName} ${candidate.lastName} booked ${when} for ${job.title}, but this slot has no interview link so the confirmation email was not sent. Add a meeting link on the slot / re-offer times.`,
+          link: `/recruitment/pipeline/${app.id}`,
+        });
+      } else {
+        await emailCandidate(Number(app.id), "interview_booked", appUrl(ctx.req), {
+          when,
+          where: slot.locationText ?? "Video interview",
+          interviewLink,
+        });
+        await notifyRoles(["admin", "super_admin"], {
+          type: "hr", title: `Interview booked — ${candidate.firstName} ${candidate.lastName}`,
+          body: `${job.title}, ${when}.`, link: `/recruitment/pipeline/${app.id}`,
+        });
+      }
+      return {
+        ok: true as const,
+        teamsMeetingUrl: interviewLink,
+        confirmationEmailSkipped,
+      };
     }),
 
   /** Step 1 of an upload: a one-time storage link the browser sends the file to directly. */

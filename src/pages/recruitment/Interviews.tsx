@@ -12,6 +12,7 @@ import { BellOff, CalendarDays, Mail, Plus, Sparkles, Trash2, Trophy, Video } fr
 import { toast } from "sonner";
 
 type DraftSlot = { date: string; start: string; end: string };
+type SlotFilter = "all" | "upcoming" | "past";
 
 function emptyDraft(): DraftSlot {
   return { date: "", start: "10:00", end: "10:45" };
@@ -48,11 +49,56 @@ export default function Interviews() {
   const staffQ = trpc.core.staffList.useQuery();
   const boardQ = trpc.hr2.leaderboard.useQuery({});
   const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState<SlotFilter>("all");
+  const [selected, setSelected] = useState<number[]>([]);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  const allSlots = slotsQ.data ?? [];
+  const pastSlots = useMemo(
+    () => allSlots.filter((s) => (s as { past?: boolean }).past || s.state === "closed"),
+    [allSlots],
+  );
+  const upcomingSlots = useMemo(
+    () => allSlots.filter((s) => !((s as { past?: boolean }).past || s.state === "closed")),
+    [allSlots],
+  );
+  const visible = filter === "past" ? pastSlots : filter === "upcoming" ? upcomingSlots : allSlots;
 
   const openAvailable = useMemo(
-    () => (slotsQ.data ?? []).filter((s) => s.state === "available").length,
-    [slotsQ.data],
+    () => upcomingSlots.filter((s) => s.state === "available").length,
+    [upcomingSlots],
   );
+
+  const selectedPast = useMemo(
+    () => pastSlots.filter((s) => selected.includes(Number(s.id))),
+    [pastSlots, selected],
+  );
+  const selectedWithBookings = selectedPast.filter((s) => (s.bookedCount ?? 0) > 0);
+
+  const deleteSlots = trpc.hr2.deleteSlots.useMutation({
+    onSuccess: (res) => {
+      toast.success(
+        res.cancelledBookings > 0
+          ? `Deleted ${res.deleted} past slot${res.deleted === 1 ? "" : "s"} (${res.cancelledBookings} booking${res.cancelledBookings === 1 ? "" : "s"} cancelled).`
+          : `Deleted ${res.deleted} past slot${res.deleted === 1 ? "" : "s"}.`,
+      );
+      setSelected([]);
+      setConfirmOpen(false);
+      void utils.hr2.slots.invalidate();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const toggleSelect = (id: number) =>
+    setSelected((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+
+  const toggleSelectAllPast = () => {
+    if (selectedPast.length === pastSlots.length && pastSlots.length > 0) {
+      setSelected([]);
+      return;
+    }
+    setSelected(pastSlots.map((s) => Number(s.id)));
+  };
 
   if (slotsQ.isLoading) return <Loading rows={5} />;
   if (slotsQ.error) return <ErrorState message={slotsQ.error.message} onRetry={() => slotsQ.refetch()} />;
@@ -72,44 +118,115 @@ export default function Interviews() {
       )}
 
       <section aria-label="Upcoming slots">
-        <h2 className="uc-label mb-2">Slots</h2>
-        {(slotsQ.data ?? []).length === 0 ? (
-          <EmptyState icon={CalendarDays} title="No interview slots" hint="Offer at least three date/time choices with a panel; candidates book through their portal link." />
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="uc-label">Slots</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            {([
+              { key: "all", label: `All (${allSlots.length})` },
+              { key: "upcoming", label: `Upcoming (${upcomingSlots.length})` },
+              { key: "past", label: `Past (${pastSlots.length})` },
+            ] as const).map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                onClick={() => { setFilter(f.key); if (f.key !== "past") setSelected([]); }}
+                className={`rounded-lg border px-2.5 py-1 text-xs uc-focus ${
+                  filter === f.key
+                    ? "border-[--brand-600] bg-[--brand-600] text-white"
+                    : "bg-white text-muted-foreground hover:bg-[--brand-50]"
+                }`}
+                style={{ borderColor: filter === f.key ? undefined : "var(--line)" }}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filter === "past" && pastSlots.length > 0 && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border bg-white px-3 py-2" style={{ borderColor: "var(--line)" }}>
+            <Button type="button" size="sm" variant="outline" onClick={toggleSelectAllPast}>
+              {selectedPast.length === pastSlots.length ? "Clear selection" : "Select all past"}
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              {selectedPast.length} selected
+              {selectedWithBookings.length > 0 && ` · ${selectedWithBookings.length} with bookings`}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              className="ml-auto"
+              disabled={selectedPast.length === 0}
+              onClick={() => setConfirmOpen(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5 mr-1.5" /> Delete selected
+            </Button>
+          </div>
+        )}
+
+        {visible.length === 0 ? (
+          <EmptyState
+            icon={CalendarDays}
+            title={filter === "past" ? "No past slots" : "No interview slots"}
+            hint={filter === "past"
+              ? "Past-dated slots will appear here so you can review and delete them."
+              : "Offer at least three date/time choices with a panel; candidates book through their portal link."}
+          />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-            {(slotsQ.data ?? []).map((s) => (
-              <div key={s.id} className="uc-card p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-semibold text-[--brand-900]">{fmtDate(s.startsAt)}</p>
-                  <Chip
-                    value={s.state === "closed" || (s as { past?: boolean }).past ? "closed" : s.state}
-                    label={`${s.stateLabel ?? ((s as { past?: boolean }).past ? "Past" : s.state)} · ${s.bookedCount}/${s.capacity ?? 1}`}
-                  />
-                </div>
-                <p className="text-sm text-muted-foreground mt-0.5 flex items-center gap-1">
-                  <Video className="h-3.5 w-3.5" aria-hidden />
-                  {fmtTime(s.startsAt)}–{fmtTime(s.endsAt)} · {s.locationText ?? "Interview"}
-                </p>
-                <div className="mt-2 flex items-center gap-1.5">
-                  {(s.panel ?? []).map((p) => (
-                    <span key={p} className="flex items-center gap-1 text-xs text-muted-foreground">
-                      <AvatarDot name={p} /> {p.split(" ")[0]}
-                    </span>
-                  ))}
-                </div>
-                {s.notifyNewCandidates === false && (
-                  <p className="mt-2 flex items-center gap-1 text-[11px] text-muted-foreground">
-                    <BellOff className="h-3 w-3" aria-hidden /> New candidates aren't emailed about this slot
+            {visible.map((s) => {
+              const id = Number(s.id);
+              const isPast = !!(s as { past?: boolean }).past || s.state === "closed";
+              const checked = selected.includes(id);
+              return (
+                <div key={s.id} className={`uc-card p-4 ${checked ? "ring-2 ring-[--brand-400]" : ""}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {filter === "past" && isPast && (
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={() => toggleSelect(id)}
+                          aria-label={`Select past slot ${fmtDate(s.startsAt)}`}
+                        />
+                      )}
+                      <p className="font-semibold text-[--brand-900]">{fmtDate(s.startsAt)}</p>
+                    </div>
+                    <Chip
+                      value={isPast ? "closed" : s.state}
+                      label={`${s.stateLabel ?? (isPast ? "Past" : s.state)} · ${s.bookedCount}/${s.capacity ?? 1}`}
+                    />
+                  </div>
+                  <p className="text-sm text-muted-foreground mt-0.5 flex items-center gap-1">
+                    <Video className="h-3.5 w-3.5" aria-hidden />
+                    {fmtTime(s.startsAt)}–{fmtTime(s.endsAt)} · {s.locationText ?? "Interview"}
                   </p>
-                )}
-                {s.teamsMeetingUrl && (
-                  <a className="mt-2 block truncate text-[11px] text-[--brand-700] underline" href={s.teamsMeetingUrl}
-                    target="_blank" rel="noreferrer" title={s.teamsMeetingUrl}>
-                    {s.teamsMeetingUrl}
-                  </a>
-                )}
-              </div>
-            ))}
+                  <div className="mt-2 flex items-center gap-1.5">
+                    {(s.panel ?? []).map((p) => (
+                      <span key={p} className="flex items-center gap-1 text-xs text-muted-foreground">
+                        <AvatarDot name={p} /> {p.split(" ")[0]}
+                      </span>
+                    ))}
+                  </div>
+                  {s.notifyNewCandidates === false && (
+                    <p className="mt-2 flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <BellOff className="h-3 w-3" aria-hidden /> New candidates aren't emailed about this slot
+                    </p>
+                  )}
+                  {s.teamsMeetingUrl && (
+                    <a className="mt-2 block truncate text-[11px] text-[--brand-700] underline" href={s.teamsMeetingUrl}
+                      target="_blank" rel="noreferrer" title={s.teamsMeetingUrl}>
+                      {s.teamsMeetingUrl}
+                    </a>
+                  )}
+                  {isPast && (s.bookedCount ?? 0) > 0 && (
+                    <p className="mt-2 text-[11px] text-amber-800">
+                      Had {s.bookedCount} booking{s.bookedCount === 1 ? "" : "s"} — deleting cancels those records only for this slot.
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
@@ -157,6 +274,35 @@ export default function Interviews() {
         staff={(staffQ.data ?? []).map((s) => ({ id: Number(s.id), name: s.fullName }))}
         onCreated={() => { utils.hr2.slots.invalidate(); setOpen(false); }}
       />
+
+      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete past slots?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground leading-relaxed">
+            You are about to permanently delete <strong>{selectedPast.length}</strong> past slot
+            {selectedPast.length === 1 ? "" : "s"}. Future slots are not affected.
+          </p>
+          {selectedWithBookings.length > 0 && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              {selectedWithBookings.length} of these slot{selectedWithBookings.length === 1 ? " has" : "s have"} booking
+              record{selectedWithBookings.length === 1 ? "" : "s"}. Those bookings will be cancelled so candidate
+              applications are not broken. Application history stays intact.
+            </p>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmOpen(false)}>Cancel</Button>
+            <Button
+              variant="destructive"
+              disabled={deleteSlots.isPending || selectedPast.length === 0}
+              onClick={() => deleteSlots.mutate({ ids: selectedPast.map((s) => Number(s.id)) })}
+            >
+              {deleteSlots.isPending ? "Deleting…" : `Delete ${selectedPast.length} slot${selectedPast.length === 1 ? "" : "s"}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -285,10 +431,12 @@ function CreateSlotsDialog({ open, onClose, jobs, staff, onCreated }: {
           <Input id="sl-cap" type="number" min={1} max={5} value={capacity} onChange={(e) => setCapacity(Number(e.target.value))} className="w-24" />
         </div>
         <div className="mt-3">
-          <Label htmlFor="sl-url">Meeting link (optional)</Label>
+          <Label htmlFor="sl-url">Meeting link</Label>
           <Input id="sl-url" type="url" value={meetingUrl} onChange={(e) => setMeetingUrl(e.target.value)}
             placeholder="Paste the Teams, Zoom or Google Meet link" />
-          <p className="mt-1 text-[11px] text-muted-foreground">Candidates see this link once they book. Leave it blank for a face-to-face interview.</p>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            Required for the booking confirmation email. Without a link, booking still works but the confirmation email is not sent.
+          </p>
         </div>
         <div className="mt-3">
           <Label htmlFor="sl-loc">Where</Label>
